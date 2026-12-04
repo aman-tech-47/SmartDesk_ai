@@ -76,5 +76,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Show backend package versions
+        run: |
+          python -m pip show fastapi starlette opentelemetry-api
+          python -c "import inspect; from opentelemetry._logs import get_logger; print(inspect.signature(get_logger))"
+
       - name: Run backend tests
-        run: pytest
+        run: pytest -v
