@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import { useCallback, useEffect, type ReactNode } from "react";
 
 interface ModalProps {
   title: string;
@@ -16,14 +16,25 @@ export function Modal({
   onClose,
   children,
 }: ModalProps) {
-  if (!isOpen) return null;
-
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     if (isDirty && !window.confirm("Discard unsaved changes?")) {
       return;
     }
     onClose();
-  };
+  }, [isDirty, onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        handleClose();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, handleClose]);
+
+  if (!isOpen) return null;
 
   return (
     <div

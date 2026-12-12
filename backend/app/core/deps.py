@@ -78,3 +78,15 @@ def require_workspace_admin(
             detail="Only workspace owners or admins can perform this action.",
         )
     return membership
+
+
+def require_workspace_owner(
+    membership: WorkspaceMember = Depends(require_workspace_member),
+) -> WorkspaceMember:
+    """Verify the current user is the owner of the workspace."""
+    if membership.role != WorkspaceRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the workspace owner can perform this action.",
+        )
+    return membership

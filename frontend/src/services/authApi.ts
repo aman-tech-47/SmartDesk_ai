@@ -43,4 +43,11 @@ export const authApi = {
       body: { full_name },
     });
   },
+
+  changePassword(current_password: string, new_password: string): Promise<void> {
+    return apiRequest<void>("/auth/change-password", {
+      method: "POST",
+      body: { current_password, new_password },
+    });
+  },
 };

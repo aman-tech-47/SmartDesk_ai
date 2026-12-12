@@ -368,3 +368,41 @@ export interface NotificationListResponse {
   page_size: number;
   total_pages: number;
 }
+
+export interface ReportTaskSummary {
+  total: number;
+  todo: number;
+  in_progress: number;
+  blocked: number;
+  completed: number;
+  overdue: number;
+  completion_rate: number;
+}
+
+export interface ReportSummary {
+  workspace_id: string;
+  task_summary: ReportTaskSummary;
+  projects: Project[];
+  upcoming_events: WorkspaceEvent[];
+}
+
+export interface ReportQueryParams {
+  workspace_id: string;
+  member_id?: string;
+  from_date?: string;
+  to_date?: string;
+}
+
+export type SearchEntityType = "task" | "project" | "event" | "note";
+
+export interface SearchResultItem {
+  entity_type: SearchEntityType;
+  id: string;
+  title: string;
+  subtitle: string | null;
+}
+
+export interface GlobalSearchResponse {
+  query: string;
+  results: SearchResultItem[];
+}

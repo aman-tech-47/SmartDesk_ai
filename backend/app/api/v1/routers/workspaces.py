@@ -7,6 +7,7 @@ from app.core.deps import (
     get_current_user,
     require_workspace_admin,
     require_workspace_member,
+    require_workspace_owner,
 )
 from app.db.session import get_db
 from app.models.user import User
@@ -26,6 +27,7 @@ from app.services.workspace_service import (
     accept_invitation,
     create_workspace,
     create_workspace_invitation,
+    delete_workspace,
     get_workspace_summary,
     list_user_workspaces,
     list_workspace_invitations,
@@ -97,6 +99,16 @@ def patch_workspace(
 ) -> WorkspaceResponse:
     """Update workspace preferences (owner or admin only)."""
     return update_workspace(db, membership, payload)
+
+
+@router.delete("/{workspace_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_workspace(
+    membership: WorkspaceMember = Depends(require_workspace_owner),
+    db: Session = Depends(get_db),
+) -> None:
+    """Delete a workspace and its scoped records (owner only)."""
+    delete_workspace(db, membership)
+    return None
 
 
 @router.get("/{workspace_id}/members", response_model=list[WorkspaceMemberResponse])

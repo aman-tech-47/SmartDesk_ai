@@ -21,6 +21,7 @@ interface WorkspaceContextValue {
   selectWorkspace: (workspaceId: string) => void;
   createWorkspace: (name: string) => Promise<Workspace>;
   updateActiveWorkspace: (name: string) => Promise<Workspace>;
+  deleteActiveWorkspace: () => Promise<void>;
   reloadWorkspaces: () => Promise<void>;
 }
 
@@ -106,6 +107,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [activeWorkspaceId]
   );
 
+  const deleteActiveWorkspace = useCallback(async () => {
+    if (!activeWorkspaceId) {
+      throw new Error("No active workspace selected.");
+    }
+    const targetId = activeWorkspaceId;
+    await workspaceApi.remove(targetId);
+    const remaining = workspaces.filter((ws) => ws.id !== targetId);
+    setWorkspaces(remaining);
+    const nextId = remaining[0]?.id ?? null;
+    setActiveWorkspaceId(nextId);
+    if (nextId) {
+      localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, nextId);
+    } else {
+      localStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+    }
+  }, [activeWorkspaceId, workspaces]);
+
   const activeWorkspace = useMemo(
     () => workspaces.find((ws) => ws.id === activeWorkspaceId) ?? null,
     [workspaces, activeWorkspaceId]
@@ -122,6 +140,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectWorkspace,
       createWorkspace,
       updateActiveWorkspace,
+      deleteActiveWorkspace,
       reloadWorkspaces,
     }),
     [
@@ -132,6 +151,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectWorkspace,
       createWorkspace,
       updateActiveWorkspace,
+      deleteActiveWorkspace,
       reloadWorkspaces,
     ]
   );

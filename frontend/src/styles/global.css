@@ -1394,3 +1394,20 @@ button {
     grid-template-columns: 1fr;
   }
 }
+
+/* Phase 5 — Global Search & Danger Zone */
+.search-results-menu {
+  min-width: 300px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.search-empty-msg {
+  padding: 12px 10px;
+  font-size: 0.86rem;
+  color: var(--text-muted);
+}
+
+.danger-zone-card {
+  border-color: #fecaca;
+}
