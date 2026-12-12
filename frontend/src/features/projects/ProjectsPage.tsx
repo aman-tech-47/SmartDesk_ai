@@ -1,0 +1,417 @@
+import {
+  Archive,
+  FolderKanban,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Users,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { useWorkspace } from "../../app/WorkspaceContext";
+import { EmptyState } from "../../components/ui/EmptyState";
+import { ErrorAlert } from "../../components/ui/ErrorAlert";
+import { LoadingState } from "../../components/ui/LoadingState";
+import { ProgressBar } from "../../components/ui/ProgressBar";
+import { projectApi } from "../../services/projectApi";
+import { workspaceApi } from "../../services/workspaceApi";
+import type {
+  Project,
+  ProjectListResponse,
+  ProjectStatus,
+  WorkspaceMember,
+} from "../../types/api";
+import {
+  formatDateOnly,
+  PROJECT_STATUS_OPTIONS,
+  ProjectStatusBadge,
+} from "./ProjectBadges";
+import { ProjectFormModal } from "./ProjectFormModal";
+
+const PAGE_SIZE = 9;
+
+export function ProjectsPage() {
+  const { activeWorkspace } = useWorkspace();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ProjectStatus | "">("");
+  const [page, setPage] = useState(1);
+
+  const [data, setData] = useState<ProjectListResponse | null>(null);
+  const [members, setMembers] = useState<WorkspaceMember[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (searchParams.get("new") === "1") {
+      setEditingProject(null);
+      setModalOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete("new");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  const loadMembers = useCallback(async () => {
+    if (!activeWorkspace) return;
+    try {
+      setMembers(await workspaceApi.listMembers(activeWorkspace.id));
+    } catch {
+      setMembers([]);
+    }
+  }, [activeWorkspace]);
+
+  const loadProjects = useCallback(async () => {
+    if (!activeWorkspace) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await projectApi.list({
+        workspace_id: activeWorkspace.id,
+        search,
+        status: statusFilter,
+        page,
+        page_size: PAGE_SIZE,
+      });
+      setData(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load projects.");
+    } finally {
+      setLoading(false);
+    }
+  }, [activeWorkspace, search, statusFilter, page]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [activeWorkspace?.id]);
+
+  useEffect(() => {
+    void loadMembers();
+  }, [loadMembers]);
+
+  useEffect(() => {
+    void loadProjects();
+  }, [loadProjects]);
+
+  const handleArchive = async (project: Project) => {
+    setBusyId(project.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      await projectApi.update(project.id, { status: "archived" });
+      setFeedback(`Archived project "${project.name}".`);
+      await loadProjects();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not archive project."
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (project: Project) => {
+    const linkedNote =
+      project.total_tasks > 0
+        ? ` Its ${project.total_tasks} linked task(s) will be kept in My Tasks and unlinked.`
+        : "";
+    if (!window.confirm(`Delete project "${project.name}"?${linkedNote}`)) {
+      return;
+    }
+    setBusyId(project.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      await projectApi.remove(project.id);
+      setFeedback(`Deleted project "${project.name}".`);
+      await loadProjects();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not delete project."
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const hasFilters = Boolean(search.trim() || statusFilter);
+  const projects = data?.items ?? [];
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Projects</h1>
+          <p className="page-description">
+            Group related tasks under shared goals in{" "}
+            <strong>{activeWorkspace?.name}</strong>.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => {
+            setEditingProject(null);
+            setModalOpen(true);
+          }}
+        >
+          <Plus size={16} />
+          <span>New Project</span>
+        </button>
+      </div>
+
+      {feedback && (
+        <div className="alert alert-success" role="status">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setFeedback(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <ErrorAlert message={error} onRetry={() => void loadProjects()} />
+      )}
+
+      <div className="card filters-card">
+        <div className="filters-grid">
+          <div className="filter-search-wrap">
+            <Search size={15} className="search-icon" />
+            <input
+              type="search"
+              className="form-input filter-search-input"
+              placeholder="Search projects by name..."
+              aria-label="Search projects"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
+
+          <select
+            className="form-input"
+            aria-label="Filter projects by status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value as ProjectStatus | "");
+              setPage(1);
+            }}
+          >
+            <option value="">All statuses</option>
+            {PROJECT_STATUS_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          {hasFilters && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setSearch("");
+                setStatusFilter("");
+                setPage(1);
+              }}
+            >
+              Clear Filters
+            </button>
+          )}
+        </div>
+      </div>
+
+      {loading ? (
+        <LoadingState label="Loading projects..." />
+      ) : projects.length === 0 ? (
+        hasFilters ? (
+          <EmptyState
+            icon={<FolderKanban size={28} color="var(--primary)" />}
+            title="No matching projects"
+            description="No projects match your current search or status filter."
+            action={
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setSearch("");
+                  setStatusFilter("");
+                  setPage(1);
+                }}
+              >
+                Clear Filters
+              </button>
+            }
+          />
+        ) : (
+          <EmptyState
+            icon={<FolderKanban size={28} color="var(--primary)" />}
+            title="No projects yet"
+            description="Create a project to organize related tasks, deadlines, and participating team members."
+            action={
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setEditingProject(null);
+                  setModalOpen(true);
+                }}
+              >
+                Create Project
+              </button>
+            }
+          />
+        )
+      ) : (
+        <>
+          <div className="entity-cards-grid">
+            {projects.map((project) => {
+              const isBusy = busyId === project.id;
+              return (
+                <article key={project.id} className="card entity-card">
+                  <div className="entity-card-top">
+                    <Link
+                      to={`/app/projects/${project.id}`}
+                      className="entity-card-title"
+                    >
+                      {project.name}
+                    </Link>
+                    <ProjectStatusBadge status={project.status} />
+                  </div>
+
+                  <p className="entity-card-desc">
+                    {project.description || "No summary provided."}
+                  </p>
+
+                  <ProgressBar
+                    percent={project.progress_percent}
+                    label={`${project.completed_tasks}/${project.total_tasks} tasks`}
+                  />
+
+                  <div className="entity-card-meta">
+                    <span>
+                      <Users size={14} /> {project.member_count} member
+                      {project.member_count === 1 ? "" : "s"}
+                    </span>
+                    <span>
+                      Due:{" "}
+                      {project.due_date
+                        ? formatDateOnly(project.due_date)
+                        : "No deadline"}
+                    </span>
+                  </div>
+
+                  <div className="entity-card-actions">
+                    <Link
+                      to={`/app/projects/${project.id}`}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      Open
+                    </Link>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-label={`Edit ${project.name}`}
+                        onClick={() => {
+                          setEditingProject(project);
+                          setModalOpen(true);
+                        }}
+                        disabled={isBusy}
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      {project.status !== "archived" && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          aria-label={`Archive ${project.name}`}
+                          onClick={() => void handleArchive(project)}
+                          disabled={isBusy}
+                        >
+                          <Archive size={15} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm text-danger"
+                        aria-label={`Delete ${project.name}`}
+                        onClick={() => void handleDelete(project)}
+                        disabled={isBusy}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {data && data.total_pages > 1 && (
+            <div className="pagination-bar">
+              <span className="text-muted-sm">
+                Showing page {data.page} of {data.total_pages} ({data.total}{" "}
+                total)
+              </span>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={page >= data.total_pages}
+                  onClick={() =>
+                    setPage((p) => Math.min(data.total_pages, p + 1))
+                  }
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {activeWorkspace && (
+        <ProjectFormModal
+          isOpen={modalOpen}
+          workspaceId={activeWorkspace.id}
+          project={editingProject}
+          members={members}
+          onClose={() => {
+            setModalOpen(false);
+            setEditingProject(null);
+          }}
+          onSaved={(saved, mode) => {
+            setFeedback(
+              mode === "create"
+                ? `Created project "${saved.name}".`
+                : `Updated project "${saved.name}".`
+            );
+            void loadProjects();
+          }}
+        />
+      )}
+    </div>
+  );
+}

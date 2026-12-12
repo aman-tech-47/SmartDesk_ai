@@ -12,8 +12,13 @@ import { useWorkspace } from "../../app/WorkspaceContext";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
+import { ProgressBar } from "../../components/ui/ProgressBar";
 import { dashboardApi } from "../../services/dashboardApi";
 import type { DashboardSummary } from "../../types/api";
+import { EventFormModal } from "../events/EventFormModal";
+import { formatEventDateTime } from "../events/EventHelpers";
+import { ProjectStatusBadge } from "../projects/ProjectBadges";
+import { ProjectFormModal } from "../projects/ProjectFormModal";
 import {
   formatDueDate,
   TaskPriorityBadge,
@@ -29,7 +34,10 @@ export function DashboardPage() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
+
+  const [createTaskOpen, setCreateTaskOpen] = useState(false);
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [createEventOpen, setCreateEventOpen] = useState(false);
 
   const loadSummary = useCallback(async () => {
     if (!activeWorkspace) return;
@@ -84,17 +92,32 @@ export function DashboardPage() {
             value={rangeDays}
             onChange={(e) => setRangeDays(e.target.value)}
           >
-            <option value="">All upcoming deadlines</option>
+            <option value="">All upcoming items</option>
             <option value="7">Next 7 days</option>
             <option value="30">Next 30 days</option>
           </select>
-          <Link to="/app/tasks" className="btn btn-secondary">
-            View All Tasks
-          </Link>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setCreateProjectOpen(true)}
+            disabled={!activeWorkspace}
+          >
+            <FolderKanban size={15} />
+            <span>Create Project</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setCreateEventOpen(true)}
+            disabled={!activeWorkspace}
+          >
+            <Sparkles size={15} />
+            <span>Create Event</span>
+          </button>
           <button
             type="button"
             className="btn btn-primary"
-            onClick={() => setCreateOpen(true)}
+            onClick={() => setCreateTaskOpen(true)}
             disabled={!activeWorkspace}
           >
             <Plus size={16} />
@@ -164,7 +187,7 @@ export function DashboardPage() {
             </Link>
           </div>
 
-          <div className="two-col-grid">
+          <div className="two-col-grid" style={{ marginBottom: 18 }}>
             <div className="card">
               <div className="section-header-row">
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -173,8 +196,12 @@ export function DashboardPage() {
                     Upcoming Deadlines
                   </h2>
                 </div>
-                <Link to="/app/tasks?due_filter=upcoming" className="text-link" style={{ fontSize: "0.84rem" }}>
-                  See all
+                <Link
+                  to="/app/tasks?due_filter=upcoming"
+                  className="text-link"
+                  style={{ fontSize: "0.84rem" }}
+                >
+                  View All Tasks
                 </Link>
               </div>
 
@@ -210,7 +237,7 @@ export function DashboardPage() {
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      onClick={() => setCreateOpen(true)}
+                      onClick={() => setCreateTaskOpen(true)}
                     >
                       Create Task
                     </button>
@@ -219,34 +246,148 @@ export function DashboardPage() {
               )}
             </div>
 
-            <EmptyState
-              icon={<FolderKanban size={28} color="var(--primary)" />}
-              title="Projects & Events in Phase 3"
-              description="Group tasks under projects and plan events with preparation checklists and timezone support."
-              action={
-                <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
-                  <Link to="/app/projects" className="btn btn-secondary btn-sm">
-                    Projects
-                  </Link>
-                  <Link to="/app/events" className="btn btn-secondary btn-sm">
-                    <Sparkles size={14} /> Events
-                  </Link>
+            <div className="card">
+              <div className="section-header-row">
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <Sparkles size={18} color="var(--primary)" />
+                  <h2 className="section-heading" style={{ margin: 0 }}>
+                    Upcoming Events
+                  </h2>
                 </div>
-              }
-            />
+                <Link
+                  to="/app/events"
+                  className="text-link"
+                  style={{ fontSize: "0.84rem" }}
+                >
+                  All Events
+                </Link>
+              </div>
+
+              {summary && summary.upcoming_events.length > 0 ? (
+                <ul className="deadline-list">
+                  {summary.upcoming_events.map((ev) => (
+                    <li key={ev.id} className="deadline-item">
+                      <div style={{ minWidth: 0 }}>
+                        <Link
+                          to={`/app/events/${ev.id}`}
+                          className="task-title-link"
+                        >
+                          {ev.title}
+                        </Link>
+                        <div className="text-muted-sm">
+                          {formatEventDateTime(ev.starts_at, ev.timezone)} (
+                          {ev.timezone})
+                        </div>
+                      </div>
+                      <span className="badge badge-status-in_progress">
+                        {ev.readiness_percent}% ready
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <EmptyState
+                  icon={<Sparkles size={24} color="var(--primary)" />}
+                  title="No upcoming events"
+                  description="Plan workshops, meetings, or trips and track preparation tasks."
+                  action={
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setCreateEventOpen(true)}
+                    >
+                      Create Event
+                    </button>
+                  }
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="section-header-row">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <FolderKanban size={18} color="var(--primary)" />
+                <h2 className="section-heading" style={{ margin: 0 }}>
+                  Active Projects
+                </h2>
+              </div>
+              <Link
+                to="/app/projects"
+                className="text-link"
+                style={{ fontSize: "0.84rem" }}
+              >
+                All Projects
+              </Link>
+            </div>
+
+            {summary && summary.active_projects.length > 0 ? (
+              <div className="entity-cards-grid">
+                {summary.active_projects.map((project) => (
+                  <Link
+                    key={project.id}
+                    to={`/app/projects/${project.id}`}
+                    className="card stat-card-link"
+                    style={{ padding: 16 }}
+                  >
+                    <div className="entity-card-top" style={{ marginBottom: 8 }}>
+                      <strong className="task-title-link">{project.name}</strong>
+                      <ProjectStatusBadge status={project.status} />
+                    </div>
+                    <ProgressBar
+                      percent={project.progress_percent}
+                      label={`${project.completed_tasks}/${project.total_tasks} tasks`}
+                    />
+                  </Link>
+                ))}
+              </div>
+            ) : (
+              <EmptyState
+                icon={<FolderKanban size={24} color="var(--primary)" />}
+                title="No active projects"
+                description="Group related tasks into a project to track shared goals and progress."
+                action={
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setCreateProjectOpen(true)}
+                  >
+                    Create Project
+                  </button>
+                }
+              />
+            )}
           </div>
         </>
       )}
 
       {activeWorkspace && (
-        <TaskFormModal
-          isOpen={createOpen}
-          workspaceId={activeWorkspace.id}
-          onClose={() => setCreateOpen(false)}
-          onSaved={() => {
-            void loadSummary();
-          }}
-        />
+        <>
+          <TaskFormModal
+            isOpen={createTaskOpen}
+            workspaceId={activeWorkspace.id}
+            onClose={() => setCreateTaskOpen(false)}
+            onSaved={() => {
+              void loadSummary();
+            }}
+          />
+          <ProjectFormModal
+            isOpen={createProjectOpen}
+            workspaceId={activeWorkspace.id}
+            onClose={() => setCreateProjectOpen(false)}
+            onSaved={() => {
+              void loadSummary();
+            }}
+          />
+          <EventFormModal
+            isOpen={createEventOpen}
+            workspaceId={activeWorkspace.id}
+            onClose={() => setCreateEventOpen(false)}
+            onSaved={() => {
+              void loadSummary();
+            }}
+          />
+        </>
       )}
     </div>
   );

@@ -6,6 +6,8 @@ import App from "../app/App";
 import { ApiError } from "../services/apiClient";
 import { authApi } from "../services/authApi";
 import { dashboardApi } from "../services/dashboardApi";
+import { eventApi } from "../services/eventApi";
+import { projectApi } from "../services/projectApi";
 import { taskApi } from "../services/taskApi";
 import { tokenStorage } from "../services/tokenStorage";
 import { workspaceApi } from "../services/workspaceApi";
@@ -44,6 +46,26 @@ vi.mock("../services/taskApi", () => ({
 vi.mock("../services/dashboardApi", () => ({
   dashboardApi: {
     getSummary: vi.fn(),
+  },
+}));
+
+vi.mock("../services/projectApi", () => ({
+  projectApi: {
+    list: vi.fn(),
+    get: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
+  },
+}));
+
+vi.mock("../services/eventApi", () => ({
+  eventApi: {
+    list: vi.fn(),
+    get: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
   },
 }));
 
@@ -94,6 +116,8 @@ const SAMPLE_TASK: Task = {
     full_name: "Alex Rivera",
     email: "alex@example.com",
   },
+  project: null,
+  event: null,
   created_by: {
     user_id: "user-1",
     full_name: "Alex Rivera",
@@ -113,6 +137,20 @@ describe("SmartDesk Phase 2 Tasks + Live Dashboard", () => {
     vi.mocked(authApi.getMe).mockResolvedValue(MOCK_USER);
     vi.mocked(workspaceApi.list).mockResolvedValue([MOCK_WORKSPACE]);
     vi.mocked(workspaceApi.listMembers).mockResolvedValue(MOCK_MEMBERS);
+    vi.mocked(projectApi.list).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+      total_pages: 1,
+    });
+    vi.mocked(eventApi.list).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+      total_pages: 1,
+    });
   });
 
   it("renders live dashboard counts and creates a task from the modal", async () => {
@@ -127,6 +165,8 @@ describe("SmartDesk Phase 2 Tasks + Live Dashboard", () => {
         overdue: 1,
       },
       upcoming_deadlines: [SAMPLE_TASK],
+      active_projects: [],
+      upcoming_events: [],
     });
     vi.mocked(taskApi.create).mockResolvedValue({
       ...SAMPLE_TASK,

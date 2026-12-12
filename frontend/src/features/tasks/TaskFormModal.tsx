@@ -2,12 +2,16 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { Modal } from "../../components/ui/Modal";
 import { ApiError } from "../../services/apiClient";
+import { eventApi } from "../../services/eventApi";
+import { projectApi } from "../../services/projectApi";
 import { taskApi } from "../../services/taskApi";
 import { workspaceApi } from "../../services/workspaceApi";
 import type {
+  Project,
   Task,
   TaskPriority,
   TaskStatus,
+  WorkspaceEvent,
   WorkspaceMember,
 } from "../../types/api";
 import {
@@ -21,7 +25,11 @@ interface TaskFormModalProps {
   isOpen: boolean;
   workspaceId: string;
   task?: Task | null;
+  defaultProjectId?: string;
+  defaultEventId?: string;
   members?: WorkspaceMember[];
+  projects?: Project[];
+  events?: WorkspaceEvent[];
   onClose: () => void;
   onSaved: (task: Task, mode: "create" | "edit") => void;
 }
@@ -30,7 +38,11 @@ export function TaskFormModal({
   isOpen,
   workspaceId,
   task = null,
+  defaultProjectId = "",
+  defaultEventId = "",
   members: providedMembers,
+  projects: providedProjects,
+  events: providedEvents,
   onClose,
   onSaved,
 }: TaskFormModalProps) {
@@ -42,11 +54,18 @@ export function TaskFormModal({
   const [priority, setPriority] = useState<TaskPriority>("medium");
   const [dueDate, setDueDate] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
+  const [projectId, setProjectId] = useState("");
+  const [eventId, setEventId] = useState("");
 
   const [members, setMembers] = useState<WorkspaceMember[]>(providedMembers ?? []);
+  const [projects, setProjects] = useState<Project[]>(providedProjects ?? []);
+  const [events, setEvents] = useState<WorkspaceEvent[]>(providedEvents ?? []);
   const [titleError, setTitleError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const initialProjectId = task?.project?.id ?? defaultProjectId;
+  const initialEventId = task?.event?.id ?? defaultEventId;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -56,9 +75,11 @@ export function TaskFormModal({
     setPriority(task?.priority ?? "medium");
     setDueDate(toDateTimeLocalValue(task?.due_date ?? null));
     setAssigneeId(task?.assignee?.user_id ?? "");
+    setProjectId(task?.project?.id ?? defaultProjectId);
+    setEventId(task?.event?.id ?? defaultEventId);
     setTitleError(null);
     setSubmitError(null);
-  }, [isOpen, task]);
+  }, [isOpen, task, defaultProjectId, defaultEventId]);
 
   useEffect(() => {
     if (providedMembers) {
@@ -81,6 +102,48 @@ export function TaskFormModal({
     };
   }, [isOpen, workspaceId, providedMembers]);
 
+  useEffect(() => {
+    if (providedProjects) {
+      setProjects(providedProjects);
+      return;
+    }
+    if (!isOpen || !workspaceId) return;
+
+    let cancelled = false;
+    projectApi
+      .list({ workspace_id: workspaceId, page_size: 100 })
+      .then((res) => {
+        if (!cancelled) setProjects(res.items);
+      })
+      .catch(() => {
+        if (!cancelled) setProjects([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, workspaceId, providedProjects]);
+
+  useEffect(() => {
+    if (providedEvents) {
+      setEvents(providedEvents);
+      return;
+    }
+    if (!isOpen || !workspaceId) return;
+
+    let cancelled = false;
+    eventApi
+      .list({ workspace_id: workspaceId, page_size: 100 })
+      .then((res) => {
+        if (!cancelled) setEvents(res.items);
+      })
+      .catch(() => {
+        if (!cancelled) setEvents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, workspaceId, providedEvents]);
+
   const initialTitle = task?.title ?? "";
   const initialDescription = task?.description ?? "";
   const initialStatus: TaskStatus = task?.status ?? "todo";
@@ -94,7 +157,9 @@ export function TaskFormModal({
     status !== initialStatus ||
     priority !== initialPriority ||
     dueDate !== initialDueDate ||
-    assigneeId !== initialAssigneeId;
+    assigneeId !== initialAssigneeId ||
+    projectId !== initialProjectId ||
+    eventId !== initialEventId;
 
   const handleCancel = () => {
     if (isDirty && !window.confirm("Discard unsaved changes?")) {
@@ -119,6 +184,8 @@ export function TaskFormModal({
       const normalizedDueDate = fromDateTimeLocalValue(dueDate);
       const cleanedDescription = description.trim() || null;
       const selectedAssignee = assigneeId || null;
+      const selectedProject = projectId || null;
+      const selectedEvent = eventId || null;
 
       if (task) {
         const updated = await taskApi.update(task.id, {
@@ -128,6 +195,8 @@ export function TaskFormModal({
           priority,
           due_date: normalizedDueDate,
           assignee_id: selectedAssignee,
+          project_id: selectedProject,
+          event_id: selectedEvent,
         });
         onSaved(updated, "edit");
       } else {
@@ -139,6 +208,8 @@ export function TaskFormModal({
           priority,
           due_date: normalizedDueDate,
           assignee_id: selectedAssignee,
+          project_id: selectedProject,
+          event_id: selectedEvent,
         });
         onSaved(created, "create");
       }
@@ -258,6 +329,46 @@ export function TaskFormModal({
               {members.map((member) => (
                 <option key={member.user_id} value={member.user_id}>
                   {member.full_name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="form-two-col">
+          <div className="form-group">
+            <label htmlFor="task-project-select" className="form-label">
+              Project
+            </label>
+            <select
+              id="task-project-select"
+              className="form-input"
+              value={projectId}
+              onChange={(e) => setProjectId(e.target.value)}
+            >
+              <option value="">No project</option>
+              {projects.map((proj) => (
+                <option key={proj.id} value={proj.id}>
+                  {proj.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="task-event-select" className="form-label">
+              Event
+            </label>
+            <select
+              id="task-event-select"
+              className="form-input"
+              value={eventId}
+              onChange={(e) => setEventId(e.target.value)}
+            >
+              <option value="">No event</option>
+              {events.map((ev) => (
+                <option key={ev.id} value={ev.id}>
+                  {ev.title}
                 </option>
               ))}
             </select>

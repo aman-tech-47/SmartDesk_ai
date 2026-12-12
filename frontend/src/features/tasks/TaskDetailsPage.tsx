@@ -287,6 +287,36 @@ export function TaskDetailsPage() {
               </dd>
             </div>
             <div>
+              <dt>Linked Project</dt>
+              <dd>
+                {task.project ? (
+                  <Link
+                    to={`/app/projects/${task.project.id}`}
+                    className="text-link"
+                  >
+                    {task.project.name}
+                  </Link>
+                ) : (
+                  <span className="text-muted-sm">None</span>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Linked Event</dt>
+              <dd>
+                {task.event ? (
+                  <Link
+                    to={`/app/events/${task.event.id}`}
+                    className="text-link"
+                  >
+                    {task.event.title}
+                  </Link>
+                ) : (
+                  <span className="text-muted-sm">None</span>
+                )}
+              </dd>
+            </div>
+            <div>
               <dt>Created By</dt>
               <dd>{task.created_by.full_name}</dd>
             </div>

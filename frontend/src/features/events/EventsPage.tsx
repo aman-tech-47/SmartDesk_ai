@@ -1,0 +1,431 @@
+import {
+  MapPin,
+  Pencil,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { useWorkspace } from "../../app/WorkspaceContext";
+import { EmptyState } from "../../components/ui/EmptyState";
+import { ErrorAlert } from "../../components/ui/ErrorAlert";
+import { LoadingState } from "../../components/ui/LoadingState";
+import { ProgressBar } from "../../components/ui/ProgressBar";
+import { eventApi } from "../../services/eventApi";
+import { workspaceApi } from "../../services/workspaceApi";
+import type {
+  EventListResponse,
+  EventTimeFilter,
+  WorkspaceEvent,
+  WorkspaceMember,
+} from "../../types/api";
+import { EventFormModal } from "./EventFormModal";
+import { formatEventDateTime, isHttpUrl } from "./EventHelpers";
+
+const PAGE_SIZE = 9;
+
+export function EventsPage() {
+  const { activeWorkspace } = useWorkspace();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [search, setSearch] = useState("");
+  const [timeFilter, setTimeFilter] = useState<EventTimeFilter>("all");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [page, setPage] = useState(1);
+
+  const [data, setData] = useState<EventListResponse | null>(null);
+  const [members, setMembers] = useState<WorkspaceMember[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingEvent, setEditingEvent] = useState<WorkspaceEvent | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (searchParams.get("new") === "1") {
+      setEditingEvent(null);
+      setModalOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete("new");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
+  const loadMembers = useCallback(async () => {
+    if (!activeWorkspace) return;
+    try {
+      setMembers(await workspaceApi.listMembers(activeWorkspace.id));
+    } catch {
+      setMembers([]);
+    }
+  }, [activeWorkspace]);
+
+  const loadEvents = useCallback(async () => {
+    if (!activeWorkspace) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await eventApi.list({
+        workspace_id: activeWorkspace.id,
+        search,
+        time_filter: timeFilter,
+        from_date: fromDate ? new Date(`${fromDate}T00:00:00`).toISOString() : undefined,
+        to_date: toDate ? new Date(`${toDate}T23:59:59`).toISOString() : undefined,
+        page,
+        page_size: PAGE_SIZE,
+      });
+      setData(response);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load events.");
+    } finally {
+      setLoading(false);
+    }
+  }, [activeWorkspace, search, timeFilter, fromDate, toDate, page]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [activeWorkspace?.id]);
+
+  useEffect(() => {
+    void loadMembers();
+  }, [loadMembers]);
+
+  useEffect(() => {
+    void loadEvents();
+  }, [loadEvents]);
+
+  const handleDelete = async (ev: WorkspaceEvent) => {
+    const linkedNote =
+      ev.total_tasks > 0
+        ? ` Its ${ev.total_tasks} linked preparation task(s) will be kept in My Tasks and unlinked.`
+        : "";
+    if (!window.confirm(`Delete event "${ev.title}"?${linkedNote}`)) {
+      return;
+    }
+    setBusyId(ev.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      await eventApi.remove(ev.id);
+      setFeedback(`Deleted event "${ev.title}".`);
+      await loadEvents();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete event.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const hasFilters = Boolean(
+    search.trim() || timeFilter !== "all" || fromDate || toDate
+  );
+
+  const clearFilters = () => {
+    setSearch("");
+    setTimeFilter("all");
+    setFromDate("");
+    setToDate("");
+    setPage(1);
+  };
+
+  const events = data?.items ?? [];
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Events</h1>
+          <p className="page-description">
+            Plan meetings, workshops, trips, and preparation checklists in{" "}
+            <strong>{activeWorkspace?.name}</strong>.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => {
+            setEditingEvent(null);
+            setModalOpen(true);
+          }}
+        >
+          <Plus size={16} />
+          <span>New Event</span>
+        </button>
+      </div>
+
+      {feedback && (
+        <div className="alert alert-success" role="status">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setFeedback(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {error && (
+        <ErrorAlert message={error} onRetry={() => void loadEvents()} />
+      )}
+
+      <div className="card filters-card">
+        <div className="filters-grid">
+          <div className="filter-search-wrap">
+            <Search size={15} className="search-icon" />
+            <input
+              type="search"
+              className="form-input filter-search-input"
+              placeholder="Search events by title, description, or location..."
+              aria-label="Search events"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
+
+          <select
+            className="form-input"
+            aria-label="Filter events by time"
+            value={timeFilter}
+            onChange={(e) => {
+              setTimeFilter(e.target.value as EventTimeFilter);
+              setPage(1);
+            }}
+          >
+            <option value="all">All events</option>
+            <option value="upcoming">Upcoming</option>
+            <option value="past">Past</option>
+          </select>
+
+          <input
+            type="date"
+            className="form-input"
+            style={{ width: "auto" }}
+            aria-label="From date"
+            value={fromDate}
+            onChange={(e) => {
+              setFromDate(e.target.value);
+              setPage(1);
+            }}
+          />
+
+          <input
+            type="date"
+            className="form-input"
+            style={{ width: "auto" }}
+            aria-label="To date"
+            value={toDate}
+            onChange={(e) => {
+              setToDate(e.target.value);
+              setPage(1);
+            }}
+          />
+
+          {hasFilters && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={clearFilters}
+            >
+              Clear Filters
+            </button>
+          )}
+        </div>
+      </div>
+
+      {loading ? (
+        <LoadingState label="Loading events..." />
+      ) : events.length === 0 ? (
+        hasFilters ? (
+          <EmptyState
+            icon={<Sparkles size={28} color="var(--primary)" />}
+            title="No matching events"
+            description="No events match your current search or date filters."
+            action={
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={clearFilters}
+              >
+                Clear Filters
+              </button>
+            }
+          />
+        ) : (
+          <EmptyState
+            icon={<Sparkles size={28} color="var(--primary)" />}
+            title="No events scheduled"
+            description="Create an event to coordinate dates, meeting links, participants, and preparation checklists."
+            action={
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setEditingEvent(null);
+                  setModalOpen(true);
+                }}
+              >
+                Create Event
+              </button>
+            }
+          />
+        )
+      ) : (
+        <>
+          <div className="entity-cards-grid">
+            {events.map((ev) => {
+              const isBusy = busyId === ev.id;
+              return (
+                <article key={ev.id} className="card entity-card">
+                  <div className="entity-card-top">
+                    <Link
+                      to={`/app/events/${ev.id}`}
+                      className="entity-card-title"
+                    >
+                      {ev.title}
+                    </Link>
+                    <span
+                      className={`badge ${
+                        ev.is_past
+                          ? "badge-status-todo"
+                          : "badge-status-in_progress"
+                      }`}
+                    >
+                      {ev.is_past ? "Past" : "Upcoming"}
+                    </span>
+                  </div>
+
+                  <div className="text-muted-sm">
+                    {formatEventDateTime(ev.starts_at, ev.timezone)} ({ev.timezone})
+                  </div>
+
+                  {ev.location_or_url && (
+                    <div className="text-muted-sm" style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                      <MapPin size={13} />
+                      {isHttpUrl(ev.location_or_url) ? (
+                        <a
+                          href={ev.location_or_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-link"
+                        >
+                          Meeting link
+                        </a>
+                      ) : (
+                        <span>{ev.location_or_url}</span>
+                      )}
+                    </div>
+                  )}
+
+                  <ProgressBar
+                    percent={ev.readiness_percent}
+                    label={`Readiness (${ev.completed_tasks}/${ev.total_tasks} prep tasks)`}
+                  />
+
+                  <div className="entity-card-meta">
+                    <span>Owner: {ev.created_by.full_name}</span>
+                    <span>
+                      {ev.participant_count} participant
+                      {ev.participant_count === 1 ? "" : "s"}
+                    </span>
+                  </div>
+
+                  <div className="entity-card-actions">
+                    <Link
+                      to={`/app/events/${ev.id}`}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      Open
+                    </Link>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-label={`Edit ${ev.title}`}
+                        onClick={() => {
+                          setEditingEvent(ev);
+                          setModalOpen(true);
+                        }}
+                        disabled={isBusy}
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm text-danger"
+                        aria-label={`Delete ${ev.title}`}
+                        onClick={() => void handleDelete(ev)}
+                        disabled={isBusy}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {data && data.total_pages > 1 && (
+            <div className="pagination-bar">
+              <span className="text-muted-sm">
+                Showing page {data.page} of {data.total_pages} ({data.total}{" "}
+                total)
+              </span>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={page >= data.total_pages}
+                  onClick={() =>
+                    setPage((p) => Math.min(data.total_pages, p + 1))
+                  }
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {activeWorkspace && (
+        <EventFormModal
+          isOpen={modalOpen}
+          workspaceId={activeWorkspace.id}
+          event={editingEvent}
+          members={members}
+          onClose={() => {
+            setModalOpen(false);
+            setEditingEvent(null);
+          }}
+          onSaved={(saved, mode) => {
+            setFeedback(
+              mode === "create"
+                ? `Created event "${saved.title}".`
+                : `Updated event "${saved.title}".`
+            );
+            void loadEvents();
+          }}
+        />
+      )}
+    </div>
+  );
+}

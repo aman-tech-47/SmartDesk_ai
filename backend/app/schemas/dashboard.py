@@ -2,6 +2,8 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from app.schemas.event import EventResponse
+from app.schemas.project import ProjectResponse
 from app.schemas.task import TaskResponse
 
 
@@ -22,3 +24,5 @@ class DashboardSummaryResponse(BaseModel):
     workspace_id: UUID
     counts: DashboardTaskCounts
     upcoming_deadlines: list[TaskResponse]
+    active_projects: list[ProjectResponse]
+    upcoming_events: list[EventResponse]

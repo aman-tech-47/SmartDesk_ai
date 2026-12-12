@@ -50,6 +50,8 @@ describe("SmartDesk Phase 1 Auth + Workspace + App Shell", () => {
         overdue: 0,
       },
       upcoming_deadlines: [],
+      active_projects: [],
+      upcoming_events: [],
     });
   });
 

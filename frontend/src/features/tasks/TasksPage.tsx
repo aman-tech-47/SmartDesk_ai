@@ -11,14 +11,18 @@ import { useWorkspace } from "../../app/WorkspaceContext";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
+import { eventApi } from "../../services/eventApi";
+import { projectApi } from "../../services/projectApi";
 import { taskApi } from "../../services/taskApi";
 import { workspaceApi } from "../../services/workspaceApi";
 import type {
+  Project,
   Task,
   TaskDueFilter,
   TaskListResponse,
   TaskPriority,
   TaskStatus,
+  WorkspaceEvent,
   WorkspaceMember,
 } from "../../types/api";
 import {
@@ -76,6 +80,12 @@ export function TasksPage() {
   const [assigneeFilter, setAssigneeFilter] = useState<string>(
     () => searchParams.get("assignee") ?? ""
   );
+  const [projectFilter, setProjectFilter] = useState<string>(
+    () => searchParams.get("project_id") ?? ""
+  );
+  const [eventFilter, setEventFilter] = useState<string>(
+    () => searchParams.get("event_id") ?? ""
+  );
   const [dueFilter, setDueFilter] = useState<TaskDueFilter | "">(() =>
     parseDueParam(searchParams.get("due_filter"))
   );
@@ -83,6 +93,8 @@ export function TasksPage() {
 
   const [tasksData, setTasksData] = useState<TaskListResponse | null>(null);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [events, setEvents] = useState<WorkspaceEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -107,14 +119,18 @@ export function TasksPage() {
     }
   }, [searchParams, setSearchParams]);
 
-  const loadMembers = useCallback(async () => {
+  const loadWorkspaceLists = useCallback(async () => {
     if (!activeWorkspace) return;
-    try {
-      const list = await workspaceApi.listMembers(activeWorkspace.id);
-      setMembers(list);
-    } catch {
-      setMembers([]);
-    }
+    const [membersRes, projectsRes, eventsRes] = await Promise.allSettled([
+      workspaceApi.listMembers(activeWorkspace.id),
+      projectApi.list({ workspace_id: activeWorkspace.id, page_size: 100 }),
+      eventApi.list({ workspace_id: activeWorkspace.id, page_size: 100 }),
+    ]);
+    setMembers(membersRes.status === "fulfilled" ? membersRes.value : []);
+    setProjects(
+      projectsRes.status === "fulfilled" ? projectsRes.value.items : []
+    );
+    setEvents(eventsRes.status === "fulfilled" ? eventsRes.value.items : []);
   }, [activeWorkspace]);
 
   const loadTasks = useCallback(async () => {
@@ -130,6 +146,8 @@ export function TasksPage() {
         priority: priorityFilter,
         assigned_to_me: assignedToMe,
         assignee_id: !assignedToMe && assigneeFilter ? assigneeFilter : undefined,
+        project_id: projectFilter || undefined,
+        event_id: eventFilter || undefined,
         due_filter: dueFilter,
         page,
         page_size: PAGE_SIZE,
@@ -146,6 +164,8 @@ export function TasksPage() {
     statusFilter,
     priorityFilter,
     assigneeFilter,
+    projectFilter,
+    eventFilter,
     dueFilter,
     page,
   ]);
@@ -155,8 +175,8 @@ export function TasksPage() {
   }, [activeWorkspace?.id]);
 
   useEffect(() => {
-    void loadMembers();
-  }, [loadMembers]);
+    void loadWorkspaceLists();
+  }, [loadWorkspaceLists]);
 
   useEffect(() => {
     void loadTasks();
@@ -167,6 +187,8 @@ export function TasksPage() {
       statusFilter ||
       priorityFilter ||
       assigneeFilter ||
+      projectFilter ||
+      eventFilter ||
       dueFilter
   );
 
@@ -175,6 +197,8 @@ export function TasksPage() {
     setStatusFilter("");
     setPriorityFilter("");
     setAssigneeFilter("");
+    setProjectFilter("");
+    setEventFilter("");
     setDueFilter("");
     setPage(1);
     setSearchParams({}, { replace: true });
@@ -360,6 +384,40 @@ export function TasksPage() {
             <option value="no_due_date">No due date</option>
           </select>
 
+          <select
+            className="form-input"
+            aria-label="Filter by project"
+            value={projectFilter}
+            onChange={(e) => {
+              setProjectFilter(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All projects</option>
+            {projects.map((proj) => (
+              <option key={proj.id} value={proj.id}>
+                {proj.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="form-input"
+            aria-label="Filter by event"
+            value={eventFilter}
+            onChange={(e) => {
+              setEventFilter(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All events</option>
+            {events.map((ev) => (
+              <option key={ev.id} value={ev.id}>
+                {ev.title}
+              </option>
+            ))}
+          </select>
+
           {hasActiveFilters && (
             <button
               type="button"
@@ -439,18 +497,43 @@ export function TasksPage() {
                         />
                       </td>
                       <td>
-                        <Link
-                          to={`/app/tasks/${task.id}`}
-                          className={`task-title-link ${
-                            isCompleted ? "task-completed" : ""
-                          }`}
-                        >
-                          {task.title}
-                        </Link>
-                        {task.is_overdue && (
-                          <span className="badge badge-overdue" style={{ marginLeft: 8 }}>
-                            Overdue
-                          </span>
+                        <div>
+                          <Link
+                            to={`/app/tasks/${task.id}`}
+                            className={`task-title-link ${
+                              isCompleted ? "task-completed" : ""
+                            }`}
+                          >
+                            {task.title}
+                          </Link>
+                          {task.is_overdue && (
+                            <span
+                              className="badge badge-overdue"
+                              style={{ marginLeft: 8 }}
+                            >
+                              Overdue
+                            </span>
+                          )}
+                        </div>
+                        {(task.project || task.event) && (
+                          <div className="task-links-row">
+                            {task.project && (
+                              <Link
+                                to={`/app/projects/${task.project.id}`}
+                                className="context-chip"
+                              >
+                                Project: {task.project.name}
+                              </Link>
+                            )}
+                            {task.event && (
+                              <Link
+                                to={`/app/events/${task.event.id}`}
+                                className="context-chip"
+                              >
+                                Event: {task.event.title}
+                              </Link>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td>
@@ -541,6 +624,8 @@ export function TasksPage() {
           workspaceId={activeWorkspace.id}
           task={editingTask}
           members={members}
+          projects={projects}
+          events={events}
           onClose={() => {
             setModalOpen(false);
             setEditingTask(null);

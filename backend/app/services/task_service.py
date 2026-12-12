@@ -6,13 +6,17 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.models.event import Event
+from app.models.project import Project
 from app.models.task import Task, TaskPriority, TaskStatus
 from app.models.user import User
 from app.models.workspace import WorkspaceMember
 from app.schemas.task import (
     TaskCreateRequest,
     TaskDueFilter,
+    TaskEventSummary,
     TaskListResponse,
+    TaskProjectSummary,
     TaskResponse,
     TaskUpdateRequest,
     TaskUserSummary,
@@ -28,7 +32,8 @@ def ensure_utc(dt: datetime | None) -> datetime | None:
     return dt.astimezone(UTC)
 
 
-def _user_summary(user: User) -> TaskUserSummary:
+def user_summary(user: User) -> TaskUserSummary:
+    """Build a minimal TaskUserSummary from a User ORM record."""
     return TaskUserSummary(
         user_id=user.id,
         full_name=user.full_name,
@@ -53,15 +58,28 @@ def serialize_task(task: Task, now_utc: datetime | None = None) -> TaskResponse:
         status=task.status,
         priority=task.priority,
         due_date=due_utc,
-        assignee=_user_summary(task.assignee) if task.assignee is not None else None,
-        created_by=_user_summary(task.created_by),
+        assignee=user_summary(task.assignee) if task.assignee is not None else None,
+        project=(
+            TaskProjectSummary(id=task.project.id, name=task.project.name)
+            if task.project is not None
+            else None
+        ),
+        event=(
+            TaskEventSummary(id=task.event.id, title=task.event.title)
+            if task.event is not None
+            else None
+        ),
+        created_by=user_summary(task.created_by),
         is_overdue=is_overdue,
         created_at=ensure_utc(task.created_at) or now,
         updated_at=ensure_utc(task.updated_at) or now,
     )
 
 
-def _ensure_membership(db: Session, workspace_id: UUID, user_id: UUID) -> WorkspaceMember:
+def ensure_membership(
+    db: Session, workspace_id: UUID, user_id: UUID
+) -> WorkspaceMember:
+    """Verify the given user belongs to the workspace or raise 403."""
     membership = db.scalar(
         select(WorkspaceMember).where(
             WorkspaceMember.workspace_id == workspace_id,
@@ -76,29 +94,64 @@ def _ensure_membership(db: Session, workspace_id: UUID, user_id: UUID) -> Worksp
     return membership
 
 
-def _validate_assignee_membership(
-    db: Session, workspace_id: UUID, assignee_id: UUID | None
-) -> None:
-    if assignee_id is None:
-        return
-    assignee_member = db.scalar(
-        select(WorkspaceMember).where(
-            WorkspaceMember.workspace_id == workspace_id,
-            WorkspaceMember.user_id == assignee_id,
-        )
+def validate_workspace_user_ids(
+    db: Session, workspace_id: UUID, user_ids: list[UUID], *, label: str = "Member"
+) -> list[UUID]:
+    """Deduplicate and verify every user ID is a member of the workspace."""
+    unique_ids = list(dict.fromkeys(user_ids))
+    if not unique_ids:
+        return []
+    found_ids = set(
+        db.scalars(
+            select(WorkspaceMember.user_id).where(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.user_id.in_(unique_ids),
+            )
+        ).all()
     )
-    if assignee_member is None:
+    if len(found_ids) != len(unique_ids):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Assignee must be a member of the active workspace.",
+            detail=f"{label} must belong to the active workspace.",
         )
+    return unique_ids
+
+
+def _validate_project_and_event(
+    db: Session,
+    workspace_id: UUID,
+    project_id: UUID | None,
+    event_id: UUID | None,
+) -> None:
+    if project_id is not None:
+        project = db.get(Project, project_id)
+        if project is None or project.workspace_id != workspace_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Linked project must belong to the active workspace.",
+            )
+    if event_id is not None:
+        event = db.get(Event, event_id)
+        if event is None or event.workspace_id != workspace_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Linked event must belong to the active workspace.",
+            )
+
+
+def task_load_options():
+    """Standard eager-loading options for Task serialization."""
+    return (
+        selectinload(Task.assignee),
+        selectinload(Task.created_by),
+        selectinload(Task.project),
+        selectinload(Task.event),
+    )
 
 
 def _load_task_or_404(db: Session, task_id: UUID) -> Task:
     task = db.scalar(
-        select(Task)
-        .options(selectinload(Task.assignee), selectinload(Task.created_by))
-        .where(Task.id == task_id)
+        select(Task).options(*task_load_options()).where(Task.id == task_id)
     )
     if task is None:
         raise HTTPException(
@@ -118,6 +171,8 @@ def list_tasks(
     priority_filter: TaskPriority | None = None,
     assignee_id: UUID | None = None,
     assigned_to_me: bool = False,
+    project_id: UUID | None = None,
+    event_id: UUID | None = None,
     due_filter: TaskDueFilter | None = None,
     page: int = 1,
     page_size: int = 20,
@@ -142,6 +197,12 @@ def list_tasks(
         conditions.append(Task.assignee_id == current_user.id)
     elif assignee_id is not None:
         conditions.append(Task.assignee_id == assignee_id)
+
+    if project_id is not None:
+        conditions.append(Task.project_id == project_id)
+
+    if event_id is not None:
+        conditions.append(Task.event_id == event_id)
 
     if due_filter == "overdue":
         conditions.extend(
@@ -177,7 +238,7 @@ def list_tasks(
 
     rows = db.scalars(
         select(Task)
-        .options(selectinload(Task.assignee), selectinload(Task.created_by))
+        .options(*task_load_options())
         .where(*conditions)
         .order_by(Task.due_date.is_(None), Task.due_date.asc(), Task.created_at.desc())
         .offset((page - 1) * page_size)
@@ -196,12 +257,20 @@ def list_tasks(
 def create_task(
     db: Session, current_user: User, payload: TaskCreateRequest
 ) -> TaskResponse:
-    """Create a new task after validating workspace and assignee membership."""
-    _ensure_membership(db, payload.workspace_id, current_user.id)
-    _validate_assignee_membership(db, payload.workspace_id, payload.assignee_id)
+    """Create a new task after validating workspace, assignee, project, and event."""
+    ensure_membership(db, payload.workspace_id, current_user.id)
+    if payload.assignee_id is not None:
+        validate_workspace_user_ids(
+            db, payload.workspace_id, [payload.assignee_id], label="Assignee"
+        )
+    _validate_project_and_event(
+        db, payload.workspace_id, payload.project_id, payload.event_id
+    )
 
     task = Task(
         workspace_id=payload.workspace_id,
+        project_id=payload.project_id,
+        event_id=payload.event_id,
         title=payload.title,
         description=payload.description,
         status=payload.status,
@@ -220,16 +289,16 @@ def create_task(
 def get_task(db: Session, task_id: UUID, current_user: User) -> TaskResponse:
     """Fetch a single task after verifying workspace membership."""
     task = _load_task_or_404(db, task_id)
-    _ensure_membership(db, task.workspace_id, current_user.id)
+    ensure_membership(db, task.workspace_id, current_user.id)
     return serialize_task(task)
 
 
 def update_task(
     db: Session, task_id: UUID, current_user: User, payload: TaskUpdateRequest
 ) -> TaskResponse:
-    """Partially update a task after verifying workspace and assignee rules."""
+    """Partially update a task after verifying workspace and relationship rules."""
     task = _load_task_or_404(db, task_id)
-    _ensure_membership(db, task.workspace_id, current_user.id)
+    ensure_membership(db, task.workspace_id, current_user.id)
 
     fields = payload.model_fields_set
 
@@ -264,8 +333,19 @@ def update_task(
         task.due_date = payload.due_date
 
     if "assignee_id" in fields:
-        _validate_assignee_membership(db, task.workspace_id, payload.assignee_id)
+        if payload.assignee_id is not None:
+            validate_workspace_user_ids(
+                db, task.workspace_id, [payload.assignee_id], label="Assignee"
+            )
         task.assignee_id = payload.assignee_id
+
+    if "project_id" in fields:
+        _validate_project_and_event(db, task.workspace_id, payload.project_id, None)
+        task.project_id = payload.project_id
+
+    if "event_id" in fields:
+        _validate_project_and_event(db, task.workspace_id, None, payload.event_id)
+        task.event_id = payload.event_id
 
     db.add(task)
     db.commit()
@@ -277,6 +357,6 @@ def update_task(
 def delete_task(db: Session, task_id: UUID, current_user: User) -> None:
     """Delete a task after verifying workspace membership."""
     task = _load_task_or_404(db, task_id)
-    _ensure_membership(db, task.workspace_id, current_user.id)
+    ensure_membership(db, task.workspace_id, current_user.id)
     db.delete(task)
     db.commit()
