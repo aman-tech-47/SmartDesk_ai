@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
+from app.models.note import Note
 from app.models.project import Project, ProjectMember, ProjectStatus
 from app.models.task import Task, TaskStatus
 from app.models.user import User
@@ -263,9 +264,12 @@ def delete_project(db: Session, project_id: UUID, current_user: User) -> None:
     project = _load_project_or_404(db, project_id)
     ensure_membership(db, project.workspace_id, current_user.id)
 
-    # Explicitly unlink tasks so SQLite and PostgreSQL behave identically.
+    # Explicitly unlink tasks and notes so SQLite and PostgreSQL behave identically.
     db.execute(
         update(Task).where(Task.project_id == project.id).values(project_id=None)
+    )
+    db.execute(
+        update(Note).where(Note.project_id == project.id).values(project_id=None)
     )
     db.delete(project)
     db.commit()

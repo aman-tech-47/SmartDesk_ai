@@ -9,9 +9,13 @@ import { LoginPage } from "../features/auth/LoginPage";
 import { RegisterPage } from "../features/auth/RegisterPage";
 import { ComingNextPage } from "../features/common/ComingNextPage";
 import { NotFoundPage } from "../features/common/NotFoundPage";
+import { CalendarPage } from "../features/calendar/CalendarPage";
 import { DashboardPage } from "../features/dashboard/DashboardPage";
 import { EventDetailsPage } from "../features/events/EventDetailsPage";
 import { EventsPage } from "../features/events/EventsPage";
+import { NoteDetailsPage } from "../features/notes/NoteDetailsPage";
+import { NotesPage } from "../features/notes/NotesPage";
+import { NotificationsPage } from "../features/notifications/NotificationsPage";
 import { ProjectDetailsPage } from "../features/projects/ProjectDetailsPage";
 import { ProjectsPage } from "../features/projects/ProjectsPage";
 import { ProfilePage } from "../features/settings/ProfilePage";
@@ -19,6 +23,7 @@ import { SettingsPage } from "../features/settings/SettingsPage";
 import { TaskDetailsPage } from "../features/tasks/TaskDetailsPage";
 import { TasksPage } from "../features/tasks/TasksPage";
 import { TeamPage } from "../features/team/TeamPage";
+import { InviteAcceptPage } from "../features/workspaces/InviteAcceptPage";
 import { WorkspaceOnboardingPage } from "../features/workspaces/WorkspaceOnboardingPage";
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
@@ -84,6 +89,7 @@ export function AppRoutes() {
           </ProtectedRoute>
         }
       />
+      <Route path="/invite/:token" element={<InviteAcceptPage />} />
 
       <Route
         path="/app"
@@ -101,37 +107,11 @@ export function AppRoutes() {
         <Route path="projects/:projectId" element={<ProjectDetailsPage />} />
         <Route path="events" element={<EventsPage />} />
         <Route path="events/:eventId" element={<EventDetailsPage />} />
-        <Route
-          path="calendar"
-          element={
-            <ComingNextPage
-              title="Calendar"
-              description="View dated tasks and events across month, week, and list views."
-              phase="Phase 4"
-            />
-          }
-        />
-        <Route
-          path="notes"
-          element={
-            <ComingNextPage
-              title="Notes"
-              description="Capture workspace, project, and event notes in one place."
-              phase="Phase 4"
-            />
-          }
-        />
+        <Route path="calendar" element={<CalendarPage />} />
+        <Route path="notes" element={<NotesPage />} />
+        <Route path="notes/:noteId" element={<NoteDetailsPage />} />
         <Route path="team" element={<TeamPage />} />
-        <Route
-          path="notifications"
-          element={
-            <ComingNextPage
-              title="Notifications"
-              description="Stay updated on task assignments, due dates, and workspace changes."
-              phase="Phase 4"
-            />
-          }
-        />
+        <Route path="notifications" element={<NotificationsPage />} />
         <Route
           path="reports"
           element={

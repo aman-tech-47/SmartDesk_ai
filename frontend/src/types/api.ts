@@ -252,3 +252,119 @@ export interface DashboardSummary {
   active_projects: Project[];
   upcoming_events: WorkspaceEvent[];
 }
+
+export type CalendarItemType = "task" | "event";
+
+export interface CalendarItem {
+  id: string;
+  item_type: CalendarItemType;
+  title: string;
+  starts_at: string;
+  ends_at: string | null;
+  timezone: string;
+  status: TaskStatus | null;
+  priority: TaskPriority | null;
+  is_overdue: boolean;
+  is_past: boolean;
+  location_or_url: string | null;
+  project_name: string | null;
+  event_title: string | null;
+}
+
+export interface CalendarResponse {
+  workspace_id: string;
+  from_at: string;
+  to_at: string;
+  items: CalendarItem[];
+}
+
+export interface Note {
+  id: string;
+  workspace_id: string;
+  title: string;
+  content: string;
+  project: TaskProjectSummary | null;
+  event: TaskEventSummary | null;
+  created_by: TaskUserSummary;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NoteListResponse {
+  items: Note[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface NoteCreatePayload {
+  workspace_id: string;
+  title: string;
+  content?: string;
+  project_id?: string | null;
+  event_id?: string | null;
+}
+
+export interface NoteUpdatePayload {
+  title?: string;
+  content?: string;
+  project_id?: string | null;
+  event_id?: string | null;
+}
+
+export interface NoteQueryParams {
+  workspace_id: string;
+  search?: string;
+  project_id?: string;
+  event_id?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export type InvitationStatus = "pending" | "accepted" | "revoked";
+
+export interface WorkspaceInvitation {
+  id: string;
+  workspace_id: string;
+  email: string;
+  role: WorkspaceRole;
+  token: string;
+  status: InvitationStatus;
+  invited_by_name: string;
+  created_at: string;
+  accepted_at: string | null;
+}
+
+export interface WorkspaceInvitePreview {
+  workspace_id: string;
+  workspace_name: string;
+  email: string;
+  role: WorkspaceRole;
+  status: InvitationStatus;
+  invited_by_name: string;
+}
+
+export type NotificationType = "task_assigned" | "workspace_invite";
+
+export interface AppNotification {
+  id: string;
+  user_id: string;
+  workspace_id: string;
+  type: NotificationType;
+  title: string;
+  message: string;
+  related_entity_type: string | null;
+  related_entity_id: string | null;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface NotificationListResponse {
+  items: AppNotification[];
+  unread_count: number;
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}

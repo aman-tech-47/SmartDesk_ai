@@ -15,6 +15,7 @@ interface EventFormModalProps {
   isOpen: boolean;
   workspaceId: string;
   event?: WorkspaceEvent | null;
+  defaultDate?: string;
   members?: WorkspaceMember[];
   onClose: () => void;
   onSaved: (event: WorkspaceEvent, mode: "create" | "edit") => void;
@@ -30,6 +31,7 @@ export function EventFormModal({
   isOpen,
   workspaceId,
   event = null,
+  defaultDate = "",
   members: providedMembers,
   onClose,
   onSaved,
@@ -61,8 +63,20 @@ export function EventFormModal({
     if (!isOpen) return;
     setTitle(event?.title ?? "");
     setDescription(event?.description ?? "");
-    setStartsAt(toDateTimeLocalValue(event?.starts_at ?? null));
-    setEndsAt(toDateTimeLocalValue(event?.ends_at ?? null));
+    setStartsAt(
+      event
+        ? toDateTimeLocalValue(event.starts_at)
+        : defaultDate
+        ? `${defaultDate}T09:00`
+        : ""
+    );
+    setEndsAt(
+      event
+        ? toDateTimeLocalValue(event.ends_at)
+        : defaultDate
+        ? `${defaultDate}T10:00`
+        : ""
+    );
     setTimezone(event?.timezone ?? getDefaultTimezone());
     setLocationOrUrl(event?.location_or_url ?? "");
     setParticipantIds(
@@ -71,7 +85,7 @@ export function EventFormModal({
     setTitleError(null);
     setScheduleError(null);
     setSubmitError(null);
-  }, [isOpen, event]);
+  }, [isOpen, event, defaultDate]);
 
   useEffect(() => {
     if (providedMembers) {
@@ -93,8 +107,16 @@ export function EventFormModal({
     };
   }, [isOpen, workspaceId, providedMembers]);
 
-  const initialStarts = toDateTimeLocalValue(event?.starts_at ?? null);
-  const initialEnds = toDateTimeLocalValue(event?.ends_at ?? null);
+  const initialStarts = event
+    ? toDateTimeLocalValue(event.starts_at)
+    : defaultDate
+    ? `${defaultDate}T09:00`
+    : "";
+  const initialEnds = event
+    ? toDateTimeLocalValue(event.ends_at)
+    : defaultDate
+    ? `${defaultDate}T10:00`
+    : "";
   const initialTz = event?.timezone ?? defaultTz;
 
   const isDirty =

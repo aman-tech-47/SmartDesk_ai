@@ -1,5 +1,10 @@
 import { apiRequest } from "./apiClient";
-import type { Workspace, WorkspaceMember } from "../types/api";
+import type {
+  Workspace,
+  WorkspaceInvitation,
+  WorkspaceInvitePreview,
+  WorkspaceMember,
+} from "../types/api";
 
 export const workspaceApi = {
   list(): Promise<Workspace[]> {
@@ -26,5 +31,67 @@ export const workspaceApi = {
 
   listMembers(workspaceId: string): Promise<WorkspaceMember[]> {
     return apiRequest<WorkspaceMember[]>(`/workspaces/${workspaceId}/members`);
+  },
+
+  updateMemberRole(
+    workspaceId: string,
+    userId: string,
+    role: "admin" | "member"
+  ): Promise<WorkspaceMember> {
+    return apiRequest<WorkspaceMember>(
+      `/workspaces/${workspaceId}/members/${userId}`,
+      {
+        method: "PATCH",
+        body: { role },
+      }
+    );
+  },
+
+  removeMember(workspaceId: string, userId: string): Promise<void> {
+    return apiRequest<void>(`/workspaces/${workspaceId}/members/${userId}`, {
+      method: "DELETE",
+    });
+  },
+
+  listInvitations(workspaceId: string): Promise<WorkspaceInvitation[]> {
+    return apiRequest<WorkspaceInvitation[]>(
+      `/workspaces/${workspaceId}/invitations`
+    );
+  },
+
+  createInvitation(
+    workspaceId: string,
+    email: string,
+    role: "admin" | "member"
+  ): Promise<WorkspaceInvitation> {
+    return apiRequest<WorkspaceInvitation>(
+      `/workspaces/${workspaceId}/invitations`,
+      {
+        method: "POST",
+        body: { email, role },
+      }
+    );
+  },
+
+  revokeInvitation(workspaceId: string, invitationId: string): Promise<void> {
+    return apiRequest<void>(
+      `/workspaces/${workspaceId}/invitations/${invitationId}`,
+      {
+        method: "DELETE",
+      }
+    );
+  },
+
+  previewInvitation(token: string): Promise<WorkspaceInvitePreview> {
+    return apiRequest<WorkspaceInvitePreview>(
+      `/workspaces/invitations/${encodeURIComponent(token)}`
+    );
+  },
+
+  acceptInvitation(token: string): Promise<Workspace> {
+    return apiRequest<Workspace>("/workspaces/invitations/accept", {
+      method: "POST",
+      body: { token },
+    });
   },
 };

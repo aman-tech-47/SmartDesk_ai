@@ -19,11 +19,14 @@ import {
   User as UserIcon,
   Users,
 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { getNotificationRoute } from "../../features/notifications/NotificationsPage";
 import { ApiError } from "../../services/apiClient";
+import { notificationApi } from "../../services/notificationApi";
+import type { AppNotification } from "../../types/api";
 import { ErrorAlert } from "../ui/ErrorAlert";
 import { LoadingState } from "../ui/LoadingState";
 import { Modal } from "../ui/Modal";
@@ -68,11 +71,27 @@ export function AppShell() {
   const [newWsError, setNewWsError] = useState<string | null>(null);
   const [creatingWs, setCreatingWs] = useState(false);
 
-  const [createTargetNotice, setCreateTargetNotice] = useState<string | null>(
-    null
-  );
+  const [recentNotifications, setRecentNotifications] = useState<
+    AppNotification[]
+  >([]);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   const topbarRef = useRef<HTMLElement>(null);
+
+  const loadNotifications = useCallback(async () => {
+    if (!user) return;
+    try {
+      const data = await notificationApi.list({ page_size: 5 });
+      setRecentNotifications(data.items);
+      setUnreadCount(data.unread_count);
+    } catch {
+      // Ignore transient notification fetch failures in shell.
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void loadNotifications();
+  }, [loadNotifications, activeWorkspace?.id]);
 
   useEffect(() => {
     const handleOutside = (event: MouseEvent) => {
@@ -120,20 +139,35 @@ export function AppShell() {
     }
   };
 
-  const handleQuickCreateOption = (label: string, targetRoute: string) => {
-    setCreateMenuOpen(false);
-    setCreateTargetNotice(
-      `${label} creation will be enabled when that module is built in the next phase.`
-    );
-    navigate(targetRoute);
-  };
-
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!searchQuery.trim()) return;
     setSearchNotice(
       `Global search for "${searchQuery.trim()}" will return tasks, projects, and events once those modules are added.`
     );
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    try {
+      await notificationApi.markAllRead();
+      await loadNotifications();
+    } catch {
+      // Ignore transient failures.
+    }
+  };
+
+  const handleOpenNotification = async (item: AppNotification) => {
+    setNotifOpen(false);
+    if (!item.is_read) {
+      try {
+        await notificationApi.markRead(item.id);
+        await loadNotifications();
+      } catch {
+        // Ignore transient failures.
+      }
+    }
+    const route = getNotificationRoute(item);
+    navigate(route ?? "/app/notifications");
   };
 
   const handleSignOut = async () => {
@@ -305,7 +339,6 @@ export function AppShell() {
                     role="menuitem"
                     onClick={() => {
                       setCreateMenuOpen(false);
-                      setCreateTargetNotice(null);
                       navigate("/app/tasks?new=1");
                     }}
                   >
@@ -317,7 +350,6 @@ export function AppShell() {
                     role="menuitem"
                     onClick={() => {
                       setCreateMenuOpen(false);
-                      setCreateTargetNotice(null);
                       navigate("/app/projects?new=1");
                     }}
                   >
@@ -329,7 +361,6 @@ export function AppShell() {
                     role="menuitem"
                     onClick={() => {
                       setCreateMenuOpen(false);
-                      setCreateTargetNotice(null);
                       navigate("/app/events?new=1");
                     }}
                   >
@@ -339,7 +370,10 @@ export function AppShell() {
                     type="button"
                     className="dropdown-item"
                     role="menuitem"
-                    onClick={() => handleQuickCreateOption("Note", "/app/notes")}
+                    onClick={() => {
+                      setCreateMenuOpen(false);
+                      navigate("/app/notes?new=1");
+                    }}
                   >
                     New Note
                   </button>
@@ -350,21 +384,28 @@ export function AppShell() {
             <div className="dropdown-wrapper">
               <button
                 type="button"
-                className="btn btn-ghost btn-sm"
+                className="btn btn-ghost btn-sm notif-bell-btn"
                 onClick={() => {
-                  setNotifOpen((prev) => !prev);
+                  const next = !notifOpen;
+                  setNotifOpen(next);
                   setWsMenuOpen(false);
                   setCreateMenuOpen(false);
                   setProfileMenuOpen(false);
+                  if (next) void loadNotifications();
                 }}
                 aria-label="Notifications"
                 aria-expanded={notifOpen}
               >
                 <Bell size={18} />
+                {unreadCount > 0 && (
+                  <span className="notif-badge">
+                    {unreadCount > 9 ? "9+" : unreadCount}
+                  </span>
+                )}
               </button>
 
               {notifOpen && (
-                <div className="dropdown-menu" style={{ minWidth: 260 }}>
+                <div className="dropdown-menu" style={{ minWidth: 290 }}>
                   <div
                     style={{
                       display: "flex",
@@ -373,29 +414,66 @@ export function AppShell() {
                       padding: "6px 10px",
                       fontSize: "0.85rem",
                       fontWeight: 600,
+                      gap: 8,
                     }}
                   >
                     <span>Notifications</span>
-                    <Link
-                      to="/app/notifications"
-                      className="text-link"
-                      style={{ fontSize: "0.8rem" }}
-                      onClick={() => setNotifOpen(false)}
-                    >
-                      View all
-                    </Link>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: "2px 6px", fontSize: "0.78rem" }}
+                          onClick={() => void handleMarkAllNotificationsRead()}
+                        >
+                          Mark all read
+                        </button>
+                      )}
+                      <Link
+                        to="/app/notifications"
+                        className="text-link"
+                        style={{ fontSize: "0.8rem" }}
+                        onClick={() => setNotifOpen(false)}
+                      >
+                        View all
+                      </Link>
+                    </div>
                   </div>
                   <div className="dropdown-divider" />
-                  <p
-                    style={{
-                      margin: 0,
-                      padding: "12px 10px",
-                      color: "var(--text-muted)",
-                      fontSize: "0.86rem",
-                    }}
-                  >
-                    No notifications yet. You&apos;re all caught up.
-                  </p>
+                  {recentNotifications.length === 0 ? (
+                    <p
+                      style={{
+                        margin: 0,
+                        padding: "12px 10px",
+                        color: "var(--text-muted)",
+                        fontSize: "0.86rem",
+                      }}
+                    >
+                      No notifications yet. You&apos;re all caught up.
+                    </p>
+                  ) : (
+                    <div className="notif-popover-list">
+                      {recentNotifications.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`dropdown-item notif-popover-item ${
+                            !item.is_read ? "unread" : ""
+                          }`}
+                          onClick={() => void handleOpenNotification(item)}
+                        >
+                          <div>
+                            <div style={{ fontWeight: item.is_read ? 500 : 700 }}>
+                              {item.title}
+                            </div>
+                            <div className="text-muted-sm" style={{ fontSize: "0.78rem" }}>
+                              {item.message}
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -478,19 +556,6 @@ export function AppShell() {
                 type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={() => setSearchNotice(null)}
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {createTargetNotice && (
-            <div className="alert alert-info" role="status">
-              <span>{createTargetNotice}</span>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setCreateTargetNotice(null)}
               >
                 Dismiss
               </button>
