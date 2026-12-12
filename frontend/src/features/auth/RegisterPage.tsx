@@ -1,11 +1,15 @@
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { ApiError } from "../../services/apiClient";
 
 export function RegisterPage() {
   const { register } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const from =
+    (location.state as { from?: string } | null)?.from ||
+    "/onboarding/workspace";
 
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -45,7 +49,7 @@ export function RegisterPage() {
         email: email.trim(),
         password,
       });
-      navigate("/onboarding/workspace", { replace: true });
+      navigate(from, { replace: true });
     } catch (err) {
       setFormError(
         err instanceof ApiError

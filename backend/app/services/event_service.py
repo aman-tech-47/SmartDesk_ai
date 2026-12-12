@@ -7,6 +7,7 @@ from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.event import Event, EventParticipant
+from app.models.note import Note
 from app.models.task import Task, TaskStatus
 from app.models.user import User
 from app.schemas.event import (
@@ -300,9 +301,12 @@ def delete_event(db: Session, event_id: UUID, current_user: User) -> None:
     event = _load_event_or_404(db, event_id)
     ensure_membership(db, event.workspace_id, current_user.id)
 
-    # Explicitly unlink tasks so SQLite and PostgreSQL behave identically.
+    # Explicitly unlink tasks and notes so SQLite and PostgreSQL behave identically.
     db.execute(
         update(Task).where(Task.event_id == event.id).values(event_id=None)
+    )
+    db.execute(
+        update(Note).where(Note.event_id == event.id).values(event_id=None)
     )
     db.delete(event)
     db.commit()

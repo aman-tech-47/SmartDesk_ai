@@ -7,6 +7,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.event import Event
+from app.models.notification import NotificationType
 from app.models.project import Project
 from app.models.task import Task, TaskPriority, TaskStatus
 from app.models.user import User
@@ -21,6 +22,7 @@ from app.schemas.task import (
     TaskUpdateRequest,
     TaskUserSummary,
 )
+from app.services.notification_service import add_notification
 
 
 def ensure_utc(dt: datetime | None) -> datetime | None:
@@ -117,12 +119,13 @@ def validate_workspace_user_ids(
     return unique_ids
 
 
-def _validate_project_and_event(
+def validate_project_and_event(
     db: Session,
     workspace_id: UUID,
     project_id: UUID | None,
     event_id: UUID | None,
 ) -> None:
+    """Ensure optional project_id and event_id belong to the same workspace."""
     if project_id is not None:
         project = db.get(Project, project_id)
         if project is None or project.workspace_id != workspace_id:
@@ -263,7 +266,7 @@ def create_task(
         validate_workspace_user_ids(
             db, payload.workspace_id, [payload.assignee_id], label="Assignee"
         )
-    _validate_project_and_event(
+    validate_project_and_event(
         db, payload.workspace_id, payload.project_id, payload.event_id
     )
 
@@ -280,6 +283,20 @@ def create_task(
         created_by_id=current_user.id,
     )
     db.add(task)
+    db.flush()
+
+    if payload.assignee_id is not None and payload.assignee_id != current_user.id:
+        add_notification(
+            db,
+            user_id=payload.assignee_id,
+            workspace_id=payload.workspace_id,
+            notification_type=NotificationType.TASK_ASSIGNED,
+            title=f"Task assigned: {payload.title}",
+            message=f"{current_user.full_name} assigned you to \"{payload.title}\".",
+            related_entity_type="task",
+            related_entity_id=str(task.id),
+        )
+
     db.commit()
 
     loaded = _load_task_or_404(db, task.id)
@@ -332,6 +349,8 @@ def update_task(
     if "due_date" in fields:
         task.due_date = payload.due_date
 
+    previous_assignee_id = task.assignee_id
+
     if "assignee_id" in fields:
         if payload.assignee_id is not None:
             validate_workspace_user_ids(
@@ -340,12 +359,29 @@ def update_task(
         task.assignee_id = payload.assignee_id
 
     if "project_id" in fields:
-        _validate_project_and_event(db, task.workspace_id, payload.project_id, None)
+        validate_project_and_event(db, task.workspace_id, payload.project_id, None)
         task.project_id = payload.project_id
 
     if "event_id" in fields:
-        _validate_project_and_event(db, task.workspace_id, None, payload.event_id)
+        validate_project_and_event(db, task.workspace_id, None, payload.event_id)
         task.event_id = payload.event_id
+
+    if (
+        "assignee_id" in fields
+        and task.assignee_id is not None
+        and task.assignee_id != previous_assignee_id
+        and task.assignee_id != current_user.id
+    ):
+        add_notification(
+            db,
+            user_id=task.assignee_id,
+            workspace_id=task.workspace_id,
+            notification_type=NotificationType.TASK_ASSIGNED,
+            title=f"Task assigned: {task.title}",
+            message=f"{current_user.full_name} assigned you to \"{task.title}\".",
+            related_entity_type="task",
+            related_entity_id=str(task.id),
+        )
 
     db.add(task)
     db.commit()

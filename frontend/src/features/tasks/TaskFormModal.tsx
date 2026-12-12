@@ -27,6 +27,7 @@ interface TaskFormModalProps {
   task?: Task | null;
   defaultProjectId?: string;
   defaultEventId?: string;
+  defaultDueDate?: string;
   members?: WorkspaceMember[];
   projects?: Project[];
   events?: WorkspaceEvent[];
@@ -40,6 +41,7 @@ export function TaskFormModal({
   task = null,
   defaultProjectId = "",
   defaultEventId = "",
+  defaultDueDate = "",
   members: providedMembers,
   projects: providedProjects,
   events: providedEvents,
@@ -73,13 +75,19 @@ export function TaskFormModal({
     setDescription(task?.description ?? "");
     setStatus(task?.status ?? "todo");
     setPriority(task?.priority ?? "medium");
-    setDueDate(toDateTimeLocalValue(task?.due_date ?? null));
+    setDueDate(
+      task
+        ? toDateTimeLocalValue(task.due_date)
+        : defaultDueDate
+        ? `${defaultDueDate}T09:00`
+        : ""
+    );
     setAssigneeId(task?.assignee?.user_id ?? "");
     setProjectId(task?.project?.id ?? defaultProjectId);
     setEventId(task?.event?.id ?? defaultEventId);
     setTitleError(null);
     setSubmitError(null);
-  }, [isOpen, task, defaultProjectId, defaultEventId]);
+  }, [isOpen, task, defaultProjectId, defaultEventId, defaultDueDate]);
 
   useEffect(() => {
     if (providedMembers) {
@@ -148,7 +156,11 @@ export function TaskFormModal({
   const initialDescription = task?.description ?? "";
   const initialStatus: TaskStatus = task?.status ?? "todo";
   const initialPriority: TaskPriority = task?.priority ?? "medium";
-  const initialDueDate = toDateTimeLocalValue(task?.due_date ?? null);
+  const initialDueDate = task
+    ? toDateTimeLocalValue(task.due_date)
+    : defaultDueDate
+    ? `${defaultDueDate}T09:00`
+    : "";
   const initialAssigneeId = task?.assignee?.user_id ?? "";
 
   const isDirty =

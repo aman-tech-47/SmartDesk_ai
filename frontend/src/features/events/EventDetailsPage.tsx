@@ -1,4 +1,4 @@
-import { ArrowLeft, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Calendar, FileText, Pencil, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useWorkspace } from "../../app/WorkspaceContext";
@@ -16,6 +16,7 @@ import type {
   WorkspaceEventDetail,
   WorkspaceMember,
 } from "../../types/api";
+import { NoteFormModal } from "../notes/NoteFormModal";
 import {
   formatDueDate,
   TaskPriorityBadge,
@@ -40,6 +41,7 @@ export function EventDetailsPage() {
 
   const [editEventOpen, setEditEventOpen] = useState(false);
   const [addTaskOpen, setAddTaskOpen] = useState(false);
+  const [addNoteOpen, setAddNoteOpen] = useState(false);
 
   const loadEvent = useCallback(async () => {
     if (!eventId) return;
@@ -187,6 +189,22 @@ export function EventDetailsPage() {
             <Plus size={16} />
             <span>Add Preparation Task</span>
           </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setAddNoteOpen(true)}
+            disabled={saving}
+          >
+            <FileText size={15} />
+            <span>Add Note</span>
+          </button>
+          <Link
+            to={`/app/calendar?date=${event.starts_at.slice(0, 10)}`}
+            className="btn btn-secondary"
+          >
+            <Calendar size={15} />
+            <span>Open Calendar</span>
+          </Link>
           <button
             type="button"
             className="btn btn-secondary"
@@ -395,6 +413,16 @@ export function EventDetailsPage() {
         onSaved={(created) => {
           setFeedback(`Added preparation task "${created.title}".`);
           void loadEvent();
+        }}
+      />
+
+      <NoteFormModal
+        isOpen={addNoteOpen}
+        workspaceId={event.workspace_id}
+        defaultEventId={event.id}
+        onClose={() => setAddNoteOpen(false)}
+        onSaved={(created) => {
+          setFeedback(`Added note "${created.title}" for this event.`);
         }}
       />
     </div>

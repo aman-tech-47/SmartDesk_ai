@@ -16,6 +16,14 @@ class WorkspaceRole(StrEnum):
     MEMBER = "member"
 
 
+class InvitationStatus(StrEnum):
+    """Lifecycle status for workspace invitations."""
+
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    REVOKED = "revoked"
+
+
 class Workspace(Base):
     """Isolated personal or team workspace."""
 
@@ -81,3 +89,54 @@ class WorkspaceMember(Base):
 
     workspace = relationship("Workspace", back_populates="members")
     user = relationship("User", back_populates="memberships")
+
+
+class WorkspaceInvitation(Base):
+    """Link/email invitation to join a workspace."""
+
+    __tablename__ = "workspace_invitations"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    role: Mapped[WorkspaceRole] = mapped_column(
+        Enum(
+            WorkspaceRole,
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            native_enum=False,
+            length=20,
+        ),
+        default=WorkspaceRole.MEMBER,
+        nullable=False,
+    )
+    token: Mapped[str] = mapped_column(
+        String(96), unique=True, nullable=False, index=True
+    )
+    invited_by_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    status: Mapped[InvitationStatus] = mapped_column(
+        Enum(
+            InvitationStatus,
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+            native_enum=False,
+            length=20,
+        ),
+        default=InvitationStatus.PENDING,
+        nullable=False,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+    accepted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    workspace = relationship("Workspace")
+    invited_by = relationship("User", foreign_keys=[invited_by_id])
