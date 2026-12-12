@@ -1,0 +1,282 @@
+from datetime import UTC, datetime, timedelta
+from math import ceil
+from uuid import UUID
+
+from fastapi import HTTPException, status
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, selectinload
+
+from app.models.task import Task, TaskPriority, TaskStatus
+from app.models.user import User
+from app.models.workspace import WorkspaceMember
+from app.schemas.task import (
+    TaskCreateRequest,
+    TaskDueFilter,
+    TaskListResponse,
+    TaskResponse,
+    TaskUpdateRequest,
+    TaskUserSummary,
+)
+
+
+def ensure_utc(dt: datetime | None) -> datetime | None:
+    """Normalize datetimes returned from SQLite/Postgres to timezone-aware UTC."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _user_summary(user: User) -> TaskUserSummary:
+    return TaskUserSummary(
+        user_id=user.id,
+        full_name=user.full_name,
+        email=user.email,
+    )
+
+
+def serialize_task(task: Task, now_utc: datetime | None = None) -> TaskResponse:
+    """Convert an ORM Task instance into a TaskResponse."""
+    now = now_utc or datetime.now(UTC)
+    due_utc = ensure_utc(task.due_date)
+    is_overdue = (
+        due_utc is not None
+        and due_utc < now
+        and task.status != TaskStatus.COMPLETED
+    )
+    return TaskResponse(
+        id=task.id,
+        workspace_id=task.workspace_id,
+        title=task.title,
+        description=task.description,
+        status=task.status,
+        priority=task.priority,
+        due_date=due_utc,
+        assignee=_user_summary(task.assignee) if task.assignee is not None else None,
+        created_by=_user_summary(task.created_by),
+        is_overdue=is_overdue,
+        created_at=ensure_utc(task.created_at) or now,
+        updated_at=ensure_utc(task.updated_at) or now,
+    )
+
+
+def _ensure_membership(db: Session, workspace_id: UUID, user_id: UUID) -> WorkspaceMember:
+    membership = db.scalar(
+        select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id == user_id,
+        )
+    )
+    if membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this workspace.",
+        )
+    return membership
+
+
+def _validate_assignee_membership(
+    db: Session, workspace_id: UUID, assignee_id: UUID | None
+) -> None:
+    if assignee_id is None:
+        return
+    assignee_member = db.scalar(
+        select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id == assignee_id,
+        )
+    )
+    if assignee_member is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Assignee must be a member of the active workspace.",
+        )
+
+
+def _load_task_or_404(db: Session, task_id: UUID) -> Task:
+    task = db.scalar(
+        select(Task)
+        .options(selectinload(Task.assignee), selectinload(Task.created_by))
+        .where(Task.id == task_id)
+    )
+    if task is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found.",
+        )
+    return task
+
+
+def list_tasks(
+    db: Session,
+    workspace_id: UUID,
+    current_user: User,
+    *,
+    search: str | None = None,
+    status_filter: TaskStatus | None = None,
+    priority_filter: TaskPriority | None = None,
+    assignee_id: UUID | None = None,
+    assigned_to_me: bool = False,
+    due_filter: TaskDueFilter | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> TaskListResponse:
+    """List paginated tasks within a workspace matching optional filters."""
+    now_utc = datetime.now(UTC)
+    conditions = [Task.workspace_id == workspace_id]
+
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        conditions.append(
+            or_(Task.title.ilike(pattern), Task.description.ilike(pattern))
+        )
+
+    if status_filter is not None:
+        conditions.append(Task.status == status_filter)
+
+    if priority_filter is not None:
+        conditions.append(Task.priority == priority_filter)
+
+    if assigned_to_me:
+        conditions.append(Task.assignee_id == current_user.id)
+    elif assignee_id is not None:
+        conditions.append(Task.assignee_id == assignee_id)
+
+    if due_filter == "overdue":
+        conditions.extend(
+            [
+                Task.due_date.is_not(None),
+                Task.due_date < now_utc,
+                Task.status != TaskStatus.COMPLETED,
+            ]
+        )
+    elif due_filter == "today":
+        day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+        conditions.extend(
+            [
+                Task.due_date.is_not(None),
+                Task.due_date >= day_start,
+                Task.due_date < day_end,
+            ]
+        )
+    elif due_filter == "upcoming":
+        conditions.extend(
+            [
+                Task.due_date.is_not(None),
+                Task.due_date >= now_utc,
+                Task.status != TaskStatus.COMPLETED,
+            ]
+        )
+    elif due_filter == "no_due_date":
+        conditions.append(Task.due_date.is_(None))
+
+    total = db.scalar(select(func.count(Task.id)).where(*conditions)) or 0
+    total_pages = max(1, ceil(total / page_size)) if total > 0 else 1
+
+    rows = db.scalars(
+        select(Task)
+        .options(selectinload(Task.assignee), selectinload(Task.created_by))
+        .where(*conditions)
+        .order_by(Task.due_date.is_(None), Task.due_date.asc(), Task.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+
+    return TaskListResponse(
+        items=[serialize_task(task, now_utc) for task in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
+
+
+def create_task(
+    db: Session, current_user: User, payload: TaskCreateRequest
+) -> TaskResponse:
+    """Create a new task after validating workspace and assignee membership."""
+    _ensure_membership(db, payload.workspace_id, current_user.id)
+    _validate_assignee_membership(db, payload.workspace_id, payload.assignee_id)
+
+    task = Task(
+        workspace_id=payload.workspace_id,
+        title=payload.title,
+        description=payload.description,
+        status=payload.status,
+        priority=payload.priority,
+        due_date=payload.due_date,
+        assignee_id=payload.assignee_id,
+        created_by_id=current_user.id,
+    )
+    db.add(task)
+    db.commit()
+
+    loaded = _load_task_or_404(db, task.id)
+    return serialize_task(loaded)
+
+
+def get_task(db: Session, task_id: UUID, current_user: User) -> TaskResponse:
+    """Fetch a single task after verifying workspace membership."""
+    task = _load_task_or_404(db, task_id)
+    _ensure_membership(db, task.workspace_id, current_user.id)
+    return serialize_task(task)
+
+
+def update_task(
+    db: Session, task_id: UUID, current_user: User, payload: TaskUpdateRequest
+) -> TaskResponse:
+    """Partially update a task after verifying workspace and assignee rules."""
+    task = _load_task_or_404(db, task_id)
+    _ensure_membership(db, task.workspace_id, current_user.id)
+
+    fields = payload.model_fields_set
+
+    if "title" in fields:
+        if payload.title is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Task title cannot be empty.",
+            )
+        task.title = payload.title
+
+    if "description" in fields:
+        task.description = payload.description
+
+    if "status" in fields:
+        if payload.status is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Task status cannot be null.",
+            )
+        task.status = payload.status
+
+    if "priority" in fields:
+        if payload.priority is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Task priority cannot be null.",
+            )
+        task.priority = payload.priority
+
+    if "due_date" in fields:
+        task.due_date = payload.due_date
+
+    if "assignee_id" in fields:
+        _validate_assignee_membership(db, task.workspace_id, payload.assignee_id)
+        task.assignee_id = payload.assignee_id
+
+    db.add(task)
+    db.commit()
+
+    refreshed = _load_task_or_404(db, task.id)
+    return serialize_task(refreshed)
+
+
+def delete_task(db: Session, task_id: UUID, current_user: User) -> None:
+    """Delete a task after verifying workspace membership."""
+    task = _load_task_or_404(db, task_id)
+    _ensure_membership(db, task.workspace_id, current_user.id)
+    db.delete(task)
+    db.commit()

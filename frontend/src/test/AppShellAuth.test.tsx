@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../app/App";
 import { authApi } from "../services/authApi";
+import { dashboardApi } from "../services/dashboardApi";
 import { tokenStorage } from "../services/tokenStorage";
 import { workspaceApi } from "../services/workspaceApi";
 
@@ -14,6 +15,12 @@ vi.mock("../services/authApi", () => ({
     register: vi.fn(),
     logout: vi.fn(),
     updateMe: vi.fn(),
+  },
+}));
+
+vi.mock("../services/dashboardApi", () => ({
+  dashboardApi: {
+    getSummary: vi.fn(),
   },
 }));
 
@@ -32,6 +39,18 @@ describe("SmartDesk Phase 1 Auth + Workspace + App Shell", () => {
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();
+    vi.mocked(dashboardApi.getSummary).mockResolvedValue({
+      workspace_id: "ws-1",
+      counts: {
+        total: 0,
+        todo: 0,
+        in_progress: 0,
+        blocked: 0,
+        completed: 0,
+        overdue: 0,
+      },
+      upcoming_deadlines: [],
+    });
   });
 
   it("renders the landing page for unauthenticated visitors without calling getMe", async () => {

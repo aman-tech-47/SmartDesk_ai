@@ -303,7 +303,11 @@ export function AppShell() {
                     type="button"
                     className="dropdown-item"
                     role="menuitem"
-                    onClick={() => handleQuickCreateOption("Task", "/app/tasks")}
+                    onClick={() => {
+                      setCreateMenuOpen(false);
+                      setCreateTargetNotice(null);
+                      navigate("/app/tasks?new=1");
+                    }}
                   >
                     New Task
                   </button>
