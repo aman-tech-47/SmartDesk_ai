@@ -25,6 +25,20 @@ class TaskUserSummary(BaseModel):
     email: str
 
 
+class TaskProjectSummary(BaseModel):
+    """Minimal project info attached to a task record."""
+
+    id: UUID
+    name: str
+
+
+class TaskEventSummary(BaseModel):
+    """Minimal event info attached to a task record."""
+
+    id: UUID
+    title: str
+
+
 class TaskCreateRequest(BaseModel):
     """Payload to create a workspace task."""
 
@@ -35,6 +49,8 @@ class TaskCreateRequest(BaseModel):
     priority: TaskPriority = TaskPriority.MEDIUM
     due_date: datetime | None = None
     assignee_id: UUID | None = None
+    project_id: UUID | None = None
+    event_id: UUID | None = None
 
     @field_validator("title")
     @classmethod
@@ -67,6 +83,8 @@ class TaskUpdateRequest(BaseModel):
     priority: TaskPriority | None = None
     due_date: datetime | None = None
     assignee_id: UUID | None = None
+    project_id: UUID | None = None
+    event_id: UUID | None = None
 
     @field_validator("title")
     @classmethod
@@ -103,6 +121,8 @@ class TaskResponse(BaseModel):
     priority: TaskPriority
     due_date: datetime | None
     assignee: TaskUserSummary | None
+    project: TaskProjectSummary | None
+    event: TaskEventSummary | None
     created_by: TaskUserSummary
     is_overdue: bool
     created_at: datetime

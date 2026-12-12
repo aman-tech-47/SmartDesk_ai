@@ -24,6 +24,12 @@ function buildQuery(params: TaskQueryParams): string {
   } else if (params.assignee_id) {
     searchParams.set("assignee_id", params.assignee_id);
   }
+  if (params.project_id) {
+    searchParams.set("project_id", params.project_id);
+  }
+  if (params.event_id) {
+    searchParams.set("event_id", params.event_id);
+  }
   if (params.due_filter) {
     searchParams.set("due_filter", params.due_filter);
   }

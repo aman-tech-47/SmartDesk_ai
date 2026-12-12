@@ -315,9 +315,11 @@ export function AppShell() {
                     type="button"
                     className="dropdown-item"
                     role="menuitem"
-                    onClick={() =>
-                      handleQuickCreateOption("Project", "/app/projects")
-                    }
+                    onClick={() => {
+                      setCreateMenuOpen(false);
+                      setCreateTargetNotice(null);
+                      navigate("/app/projects?new=1");
+                    }}
                   >
                     New Project
                   </button>
@@ -325,9 +327,11 @@ export function AppShell() {
                     type="button"
                     className="dropdown-item"
                     role="menuitem"
-                    onClick={() =>
-                      handleQuickCreateOption("Event", "/app/events")
-                    }
+                    onClick={() => {
+                      setCreateMenuOpen(false);
+                      setCreateTargetNotice(null);
+                      navigate("/app/events?new=1");
+                    }}
                   >
                     New Event
                   </button>

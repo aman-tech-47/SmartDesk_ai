@@ -10,6 +10,10 @@ import { RegisterPage } from "../features/auth/RegisterPage";
 import { ComingNextPage } from "../features/common/ComingNextPage";
 import { NotFoundPage } from "../features/common/NotFoundPage";
 import { DashboardPage } from "../features/dashboard/DashboardPage";
+import { EventDetailsPage } from "../features/events/EventDetailsPage";
+import { EventsPage } from "../features/events/EventsPage";
+import { ProjectDetailsPage } from "../features/projects/ProjectDetailsPage";
+import { ProjectsPage } from "../features/projects/ProjectsPage";
 import { ProfilePage } from "../features/settings/ProfilePage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { TaskDetailsPage } from "../features/tasks/TaskDetailsPage";
@@ -93,26 +97,10 @@ export function AppRoutes() {
         <Route path="dashboard" element={<DashboardPage />} />
         <Route path="tasks" element={<TasksPage />} />
         <Route path="tasks/:taskId" element={<TaskDetailsPage />} />
-        <Route
-          path="projects"
-          element={
-            <ComingNextPage
-              title="Projects"
-              description="Organize related tasks under shared project goals and track progress."
-              phase="Phase 3"
-            />
-          }
-        />
-        <Route
-          path="events"
-          element={
-            <ComingNextPage
-              title="Events"
-              description="Plan scheduled events with timezone support and preparation checklists."
-              phase="Phase 3"
-            />
-          }
-        />
+        <Route path="projects" element={<ProjectsPage />} />
+        <Route path="projects/:projectId" element={<ProjectDetailsPage />} />
+        <Route path="events" element={<EventsPage />} />
+        <Route path="events/:eventId" element={<EventDetailsPage />} />
         <Route
           path="calendar"
           element={
