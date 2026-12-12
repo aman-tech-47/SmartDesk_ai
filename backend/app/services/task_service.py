@@ -322,7 +322,7 @@ def update_task(
     if "title" in fields:
         if payload.title is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Task title cannot be empty.",
             )
         task.title = payload.title
@@ -333,7 +333,7 @@ def update_task(
     if "status" in fields:
         if payload.status is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Task status cannot be null.",
             )
         task.status = payload.status
@@ -341,7 +341,7 @@ def update_task(
     if "priority" in fields:
         if payload.priority is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Task priority cannot be null.",
             )
         task.priority = payload.priority

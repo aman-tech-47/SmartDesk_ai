@@ -3,10 +3,14 @@ import secrets
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.notification import NotificationType
+from app.models.event import Event, EventParticipant
+from app.models.note import Note
+from app.models.notification import Notification, NotificationType
+from app.models.project import Project, ProjectMember
+from app.models.task import Task
 from app.models.user import User
 from app.models.workspace import (
     InvitationStatus,
@@ -422,4 +426,30 @@ def remove_workspace_member(
         )
 
     db.delete(target_membership)
+    db.commit()
+
+
+def delete_workspace(db: Session, membership: WorkspaceMember) -> None:
+    """Permanently delete a workspace and all workspace-scoped records (owner only)."""
+    workspace = db.get(Workspace, membership.workspace_id)
+    if workspace is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found.",
+        )
+
+    ws_id = workspace.id
+    event_ids = select(Event.id).where(Event.workspace_id == ws_id)
+    project_ids = select(Project.id).where(Project.workspace_id == ws_id)
+
+    db.execute(delete(Notification).where(Notification.workspace_id == ws_id))
+    db.execute(delete(WorkspaceInvitation).where(WorkspaceInvitation.workspace_id == ws_id))
+    db.execute(delete(Note).where(Note.workspace_id == ws_id))
+    db.execute(delete(Task).where(Task.workspace_id == ws_id))
+    db.execute(delete(EventParticipant).where(EventParticipant.event_id.in_(event_ids)))
+    db.execute(delete(Event).where(Event.workspace_id == ws_id))
+    db.execute(delete(ProjectMember).where(ProjectMember.project_id.in_(project_ids)))
+    db.execute(delete(Project).where(Project.workspace_id == ws_id))
+    db.execute(delete(WorkspaceMember).where(WorkspaceMember.workspace_id == ws_id))
+    db.delete(workspace)
     db.commit()

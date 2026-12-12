@@ -26,7 +26,8 @@ import { useWorkspace } from "../../app/WorkspaceContext";
 import { getNotificationRoute } from "../../features/notifications/NotificationsPage";
 import { ApiError } from "../../services/apiClient";
 import { notificationApi } from "../../services/notificationApi";
-import type { AppNotification } from "../../types/api";
+import { searchApi } from "../../services/searchApi";
+import type { AppNotification, SearchResultItem } from "../../types/api";
 import { ErrorAlert } from "../ui/ErrorAlert";
 import { LoadingState } from "../ui/LoadingState";
 import { Modal } from "../ui/Modal";
@@ -64,7 +65,10 @@ export function AppShell() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchNotice, setSearchNotice] = useState<string | null>(null);
+  const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const [newWsModalOpen, setNewWsModalOpen] = useState(false);
   const [newWsName, setNewWsName] = useState("");
@@ -103,11 +107,24 @@ export function AppShell() {
         setCreateMenuOpen(false);
         setNotifOpen(false);
         setProfileMenuOpen(false);
-        setSearchNotice(null);
+        setSearchOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setWsMenuOpen(false);
+        setCreateMenuOpen(false);
+        setNotifOpen(false);
+        setProfileMenuOpen(false);
+        setSearchOpen(false);
       }
     };
     document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, []);
 
   useEffect(() => {
@@ -139,12 +156,49 @@ export function AppShell() {
     }
   };
 
+  const runSearch = useCallback(
+    async (rawQuery: string) => {
+      const cleaned = rawQuery.trim();
+      if (!cleaned || !activeWorkspace) {
+        setSearchResults([]);
+        setSearchOpen(false);
+        setSearchError(null);
+        return;
+      }
+      setSearching(true);
+      setSearchError(null);
+      setSearchOpen(true);
+      try {
+        const res = await searchApi.search(activeWorkspace.id, cleaned);
+        setSearchResults(res.results);
+      } catch (err) {
+        setSearchError(
+          err instanceof Error ? err.message : "Search failed."
+        );
+        setSearchResults([]);
+      } finally {
+        setSearching(false);
+      }
+    },
+    [activeWorkspace]
+  );
+
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!searchQuery.trim()) return;
-    setSearchNotice(
-      `Global search for "${searchQuery.trim()}" will return tasks, projects, and events once those modules are added.`
-    );
+    void runSearch(searchQuery);
+  };
+
+  const getSearchRoute = (item: SearchResultItem): string => {
+    switch (item.entity_type) {
+      case "task":
+        return `/app/tasks/${item.id}`;
+      case "project":
+        return `/app/projects/${item.id}`;
+      case "event":
+        return `/app/events/${item.id}`;
+      case "note":
+        return `/app/notes/${item.id}`;
+    }
   };
 
   const handleMarkAllNotificationsRead = async () => {
@@ -300,17 +354,68 @@ export function AppShell() {
               )}
             </div>
 
-            <form className="search-box" onSubmit={handleSearchSubmit}>
-              <Search size={15} className="search-icon" />
-              <input
-                type="search"
-                className="search-input"
-                placeholder="Search tasks, projects, events..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="Global search"
-              />
-            </form>
+            <div className="dropdown-wrapper">
+              <form className="search-box" onSubmit={handleSearchSubmit}>
+                <Search size={15} className="search-icon" />
+                <input
+                  type="search"
+                  className="search-input"
+                  placeholder="Search tasks, projects, events, notes..."
+                  value={searchQuery}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSearchQuery(next);
+                    if (!next.trim()) {
+                      setSearchOpen(false);
+                      setSearchResults([]);
+                    }
+                  }}
+                  aria-label="Global search"
+                />
+              </form>
+
+              {searchOpen && (
+                <div
+                  className="dropdown-menu dropdown-menu-left search-results-menu"
+                  role="listbox"
+                  aria-label="Search results"
+                >
+                  {searching ? (
+                    <div className="search-empty-msg">Searching...</div>
+                  ) : searchError ? (
+                    <div className="search-empty-msg text-danger">
+                      {searchError}
+                    </div>
+                  ) : searchResults.length === 0 ? (
+                    <div className="search-empty-msg">
+                      No matching items found.
+                    </div>
+                  ) : (
+                    searchResults.map((item) => (
+                      <button
+                        key={`${item.entity_type}-${item.id}`}
+                        type="button"
+                        className="dropdown-item"
+                        role="option"
+                        onClick={() => {
+                          setSearchOpen(false);
+                          navigate(getSearchRoute(item));
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 600 }}>{item.title}</div>
+                          {item.subtitle && (
+                            <div className="text-muted-sm" style={{ fontSize: "0.78rem" }}>
+                              {item.subtitle}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="topbar-right">
@@ -549,19 +654,6 @@ export function AppShell() {
         </header>
 
         <main className="page-content">
-          {searchNotice && (
-            <div className="alert alert-info" role="status">
-              <span>{searchNotice}</span>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setSearchNotice(null)}
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
           {workspacesLoading ? (
             <LoadingState label="Loading workspace..." />
           ) : workspacesError ? (

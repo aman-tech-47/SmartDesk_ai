@@ -4,7 +4,12 @@ from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models.user import User
-from app.schemas.auth import LoginRequest, RegisterRequest, UserUpdateRequest
+from app.schemas.auth import (
+    ChangePasswordRequest,
+    LoginRequest,
+    RegisterRequest,
+    UserUpdateRequest,
+)
 
 
 def register_user(db: Session, payload: RegisterRequest) -> tuple[User, str]:
@@ -54,3 +59,22 @@ def update_user_profile(db: Session, user: User, payload: UserUpdateRequest) -> 
     db.commit()
     db.refresh(user)
     return user
+
+
+def change_user_password(
+    db: Session, user: User, payload: ChangePasswordRequest
+) -> None:
+    """Verify current password and store a newly hashed password."""
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+    if payload.current_password == payload.new_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current password.",
+        )
+    user.password_hash = hash_password(payload.new_password)
+    db.add(user)
+    db.commit()

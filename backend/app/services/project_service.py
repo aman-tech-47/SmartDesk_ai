@@ -211,7 +211,7 @@ def update_project(
     if "name" in fields:
         if payload.name is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Project name cannot be empty.",
             )
         project.name = payload.name
@@ -222,7 +222,7 @@ def update_project(
     if "status" in fields:
         if payload.status is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Project status cannot be null.",
             )
         project.status = payload.status
@@ -231,7 +231,7 @@ def update_project(
     new_due = payload.due_date if "due_date" in fields else project.due_date
     if new_start and new_due and new_due < new_start:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Project due date cannot be before start date.",
         )
     project.start_date = new_start
@@ -240,7 +240,7 @@ def update_project(
     if "member_ids" in fields:
         if payload.member_ids is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="member_ids cannot be null.",
             )
         member_ids = validate_workspace_user_ids(

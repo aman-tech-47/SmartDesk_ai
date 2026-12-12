@@ -7,7 +7,6 @@ import { LoadingState } from "../components/ui/LoadingState";
 import { LandingPage } from "../features/auth/LandingPage";
 import { LoginPage } from "../features/auth/LoginPage";
 import { RegisterPage } from "../features/auth/RegisterPage";
-import { ComingNextPage } from "../features/common/ComingNextPage";
 import { NotFoundPage } from "../features/common/NotFoundPage";
 import { CalendarPage } from "../features/calendar/CalendarPage";
 import { DashboardPage } from "../features/dashboard/DashboardPage";
@@ -18,6 +17,7 @@ import { NotesPage } from "../features/notes/NotesPage";
 import { NotificationsPage } from "../features/notifications/NotificationsPage";
 import { ProjectDetailsPage } from "../features/projects/ProjectDetailsPage";
 import { ProjectsPage } from "../features/projects/ProjectsPage";
+import { ReportsPage } from "../features/reports/ReportsPage";
 import { ProfilePage } from "../features/settings/ProfilePage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { TaskDetailsPage } from "../features/tasks/TaskDetailsPage";
@@ -112,16 +112,7 @@ export function AppRoutes() {
         <Route path="notes/:noteId" element={<NoteDetailsPage />} />
         <Route path="team" element={<TeamPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
-        <Route
-          path="reports"
-          element={
-            <ComingNextPage
-              title="Reports"
-              description="View task completion summaries, overdue items, and project progress."
-              phase="Phase 5"
-            />
-          }
-        />
+        <Route path="reports" element={<ReportsPage />} />
         <Route path="profile" element={<ProfilePage />} />
         <Route path="settings" element={<SettingsPage />} />
       </Route>

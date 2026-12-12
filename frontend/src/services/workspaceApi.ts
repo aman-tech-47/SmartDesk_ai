@@ -29,6 +29,12 @@ export const workspaceApi = {
     });
   },
 
+  remove(workspaceId: string): Promise<void> {
+    return apiRequest<void>(`/workspaces/${workspaceId}`, {
+      method: "DELETE",
+    });
+  },
+
   listMembers(workspaceId: string): Promise<WorkspaceMember[]> {
     return apiRequest<WorkspaceMember[]>(`/workspaces/${workspaceId}/members`);
   },

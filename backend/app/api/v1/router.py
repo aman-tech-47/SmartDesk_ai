@@ -9,6 +9,8 @@ from app.api.v1.routers import (
     notes,
     notifications,
     projects,
+    reports,
+    search,
     tasks,
     users,
     workspaces,
@@ -26,3 +28,5 @@ api_router.include_router(calendar.router)
 api_router.include_router(notes.router)
 api_router.include_router(notifications.router)
 api_router.include_router(dashboard.router)
+api_router.include_router(reports.router)
+api_router.include_router(search.router)

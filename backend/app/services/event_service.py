@@ -232,7 +232,7 @@ def update_event(
     if "title" in fields:
         if payload.title is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Event title cannot be empty.",
             )
         event.title = payload.title
@@ -243,7 +243,7 @@ def update_event(
     if "timezone" in fields:
         if payload.timezone is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Timezone cannot be empty.",
             )
         event.timezone = payload.timezone
@@ -263,7 +263,7 @@ def update_event(
     )
     if new_starts is None or new_ends is None or new_ends <= new_starts:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Event end time must be after start time.",
         )
     event.starts_at = new_starts
@@ -272,7 +272,7 @@ def update_event(
     if "participant_ids" in fields:
         if payload.participant_ids is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="participant_ids cannot be null.",
             )
         participant_ids = validate_workspace_user_ids(
