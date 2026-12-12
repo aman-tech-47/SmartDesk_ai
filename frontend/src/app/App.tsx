@@ -12,6 +12,8 @@ import { NotFoundPage } from "../features/common/NotFoundPage";
 import { DashboardPage } from "../features/dashboard/DashboardPage";
 import { ProfilePage } from "../features/settings/ProfilePage";
 import { SettingsPage } from "../features/settings/SettingsPage";
+import { TaskDetailsPage } from "../features/tasks/TaskDetailsPage";
+import { TasksPage } from "../features/tasks/TasksPage";
 import { TeamPage } from "../features/team/TeamPage";
 import { WorkspaceOnboardingPage } from "../features/workspaces/WorkspaceOnboardingPage";
 
@@ -89,16 +91,8 @@ export function AppRoutes() {
       >
         <Route index element={<Navigate to="/app/dashboard" replace />} />
         <Route path="dashboard" element={<DashboardPage />} />
-        <Route
-          path="tasks"
-          element={
-            <ComingNextPage
-              title="My Tasks"
-              description="Manage tasks, statuses, priorities, due dates, and assignees."
-              phase="Phase 2"
-            />
-          }
-        />
+        <Route path="tasks" element={<TasksPage />} />
+        <Route path="tasks/:taskId" element={<TaskDetailsPage />} />
         <Route
           path="projects"
           element={

@@ -35,12 +35,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     localStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY)
   );
   const [isLoading, setIsLoading] = useState(false);
+  const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const reloadWorkspaces = useCallback(async () => {
     if (!user) {
       setWorkspaces([]);
       setError(null);
+      setLoadedUserId(null);
       setIsLoading(false);
       return;
     }
@@ -68,6 +70,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         err instanceof Error ? err.message : "Failed to load workspaces."
       );
     } finally {
+      setLoadedUserId(user.id);
       setIsLoading(false);
     }
   }, [user]);
@@ -108,11 +111,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [workspaces, activeWorkspaceId]
   );
 
+  const effectiveLoading = isLoading || (user !== null && loadedUserId !== user.id);
+
   const value = useMemo(
     () => ({
       workspaces,
       activeWorkspace,
-      isLoading,
+      isLoading: effectiveLoading,
       error,
       selectWorkspace,
       createWorkspace,
@@ -122,7 +127,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [
       workspaces,
       activeWorkspace,
-      isLoading,
+      effectiveLoading,
       error,
       selectWorkspace,
       createWorkspace,

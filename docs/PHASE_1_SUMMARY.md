@@ -178,5 +178,7 @@ npm run dev
 
 ## 5. Next Steps (Phase 2)
 
+See the full Phase 2 implementation plan in [PHASE_2_PLAN.md](./PHASE_2_PLAN.md).
+
 * Add `Task` SQLAlchemy model, Alembic migration, and `/api/v1/tasks` CRUD + filter endpoints (workspace and assignee membership).
 * Build the My Tasks list, Create / Edit Task modal, Task Details page, and live Dashboard task counts (today the dashboard stats are hardcoded `0`).
