@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -44,6 +44,21 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [origin.strip() for origin in value.split(",") if origin.strip()]
         return value
+
+    @model_validator(mode="after")
+    def validate_production_settings(self):
+        """Prevent unsafe development defaults in production."""
+        if self.is_production:
+            if self.SECRET_KEY == "dev-only-secret-key-change-before-production":
+                raise ValueError("A production SECRET_KEY must be configured.")
+
+            if not self.DATABASE_URL.startswith("postgresql+psycopg://"):
+                raise ValueError("Production must use a PostgreSQL database.")
+
+            if not self.CORS_ORIGINS:
+                raise ValueError("Production CORS_ORIGINS must be configured.")
+
+        return self
 
     @property
     def is_production(self) -> bool:
