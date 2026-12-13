@@ -1,0 +1,184 @@
+from datetime import UTC, datetime
+from math import ceil
+from uuid import UUID
+
+from fastapi import HTTPException, status
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, selectinload
+
+from app.models.note import Note
+from app.models.user import User
+from app.schemas.note import (
+    NoteCreateRequest,
+    NoteListResponse,
+    NoteResponse,
+    NoteUpdateRequest,
+)
+from app.schemas.task import TaskEventSummary, TaskProjectSummary
+from app.services.task_service import (
+    ensure_membership,
+    ensure_utc,
+    user_summary,
+    validate_project_and_event,
+)
+
+
+def serialize_note(note: Note) -> NoteResponse:
+    """Convert an ORM Note instance into a NoteResponse."""
+    now = datetime.now(UTC)
+    return NoteResponse(
+        id=note.id,
+        workspace_id=note.workspace_id,
+        title=note.title,
+        content=note.content,
+        project=(
+            TaskProjectSummary(id=note.project.id, name=note.project.name)
+            if note.project is not None
+            else None
+        ),
+        event=(
+            TaskEventSummary(id=note.event.id, title=note.event.title)
+            if note.event is not None
+            else None
+        ),
+        created_by=user_summary(note.created_by),
+        created_at=ensure_utc(note.created_at) or now,
+        updated_at=ensure_utc(note.updated_at) or now,
+    )
+
+
+def _note_load_options():
+    return (
+        selectinload(Note.created_by),
+        selectinload(Note.project),
+        selectinload(Note.event),
+    )
+
+
+def _load_note_or_404(db: Session, note_id: UUID) -> Note:
+    note = db.scalar(
+        select(Note).options(*_note_load_options()).where(Note.id == note_id)
+    )
+    if note is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Note not found.",
+        )
+    return note
+
+
+def list_notes(
+    db: Session,
+    workspace_id: UUID,
+    *,
+    search: str | None = None,
+    project_id: UUID | None = None,
+    event_id: UUID | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> NoteListResponse:
+    """List paginated notes in a workspace with search and link filters."""
+    conditions = [Note.workspace_id == workspace_id]
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        conditions.append(
+            or_(Note.title.ilike(pattern), Note.content.ilike(pattern))
+        )
+    if project_id is not None:
+        conditions.append(Note.project_id == project_id)
+    if event_id is not None:
+        conditions.append(Note.event_id == event_id)
+
+    total = db.scalar(select(func.count(Note.id)).where(*conditions)) or 0
+    total_pages = max(1, ceil(total / page_size)) if total > 0 else 1
+
+    rows = db.scalars(
+        select(Note)
+        .options(*_note_load_options())
+        .where(*conditions)
+        .order_by(Note.updated_at.desc(), Note.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+
+    return NoteListResponse(
+        items=[serialize_note(note) for note in rows],
+        total=int(total),
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
+
+
+def create_note(
+    db: Session, current_user: User, payload: NoteCreateRequest
+) -> NoteResponse:
+    """Create a note inside an authorized workspace."""
+    ensure_membership(db, payload.workspace_id, current_user.id)
+    validate_project_and_event(
+        db, payload.workspace_id, payload.project_id, payload.event_id
+    )
+
+    note = Note(
+        workspace_id=payload.workspace_id,
+        project_id=payload.project_id,
+        event_id=payload.event_id,
+        title=payload.title,
+        content=payload.content,
+        created_by_id=current_user.id,
+    )
+    db.add(note)
+    db.commit()
+
+    loaded = _load_note_or_404(db, note.id)
+    return serialize_note(loaded)
+
+
+def get_note(db: Session, note_id: UUID, current_user: User) -> NoteResponse:
+    """Fetch a single note after verifying workspace membership."""
+    note = _load_note_or_404(db, note_id)
+    ensure_membership(db, note.workspace_id, current_user.id)
+    return serialize_note(note)
+
+
+def update_note(
+    db: Session, note_id: UUID, current_user: User, payload: NoteUpdateRequest
+) -> NoteResponse:
+    """Partially update a note's title, content, or project/event links."""
+    note = _load_note_or_404(db, note_id)
+    ensure_membership(db, note.workspace_id, current_user.id)
+
+    fields = payload.model_fields_set
+
+    if "title" in fields:
+        if payload.title is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Note title cannot be empty.",
+            )
+        note.title = payload.title
+
+    if "content" in fields:
+        note.content = payload.content or ""
+
+    if "project_id" in fields:
+        validate_project_and_event(db, note.workspace_id, payload.project_id, None)
+        note.project_id = payload.project_id
+
+    if "event_id" in fields:
+        validate_project_and_event(db, note.workspace_id, None, payload.event_id)
+        note.event_id = payload.event_id
+
+    db.add(note)
+    db.commit()
+
+    refreshed = _load_note_or_404(db, note.id)
+    return serialize_note(refreshed)
+
+
+def delete_note(db: Session, note_id: UUID, current_user: User) -> None:
+    """Delete a note after verifying workspace membership."""
+    note = _load_note_or_404(db, note_id)
+    ensure_membership(db, note.workspace_id, current_user.id)
+    db.delete(note)
+    db.commit()
