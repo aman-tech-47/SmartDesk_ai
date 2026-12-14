@@ -36,7 +36,7 @@ def test_health_endpoint(client: TestClient) -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_register_duplicate_email_rejected_and_token_ttl_is_15_minutes(
+def test_register_duplicate_email_rejected_and_token_ttl_is_5_minutes(
     client: TestClient,
 ) -> None:
     payload = _register_and_login(client, "Alice Rivera", "Alice@Example.com")
@@ -45,7 +45,7 @@ def test_register_duplicate_email_rejected_and_token_ttl_is_15_minutes(
 
     claims = decode_access_token(payload["access_token"])
     assert claims is not None
-    assert claims["exp"] - claims["iat"] == 15 * 60
+    assert claims["exp"] - claims["iat"] == 5 * 60
 
     duplicate = client.post(
         "/api/v1/auth/register",

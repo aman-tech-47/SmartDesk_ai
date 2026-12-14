@@ -1,5 +1,4 @@
-import { API_BASE_URL, ApiError, apiRequest } from "./apiClient";
-import { tokenStorage } from "./tokenStorage";
+import { ApiError, apiRequest, apiRequestRaw } from "./apiClient";
 import type { ReportQueryParams, ReportSummary } from "../types/api";
 
 function buildQuery(params: ReportQueryParams): string {
@@ -18,13 +17,7 @@ export const reportApi = {
   },
 
   async exportCsv(params: ReportQueryParams): Promise<string> {
-    const token = tokenStorage.get();
-    const response = await fetch(
-      `${API_BASE_URL}/reports/export?${buildQuery(params)}`,
-      {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      }
-    );
+    const response = await apiRequestRaw(`/reports/export?${buildQuery(params)}`);
     if (!response.ok) {
       throw new ApiError(response.status, "Could not export CSV report.");
     }
