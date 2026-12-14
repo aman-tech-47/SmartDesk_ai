@@ -4,10 +4,15 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { ApiError, setUnauthorizedListener } from "../services/apiClient";
+import {
+  ApiError,
+  setRefreshHandler,
+  setUnauthorizedListener,
+} from "../services/apiClient";
 import {
   authApi,
   type LoginPayload,
@@ -15,6 +20,9 @@ import {
 } from "../services/authApi";
 import { tokenStorage } from "../services/tokenStorage";
 import type { User } from "../types/api";
+
+const REFRESH_LEAD_TIME_MS = 60_000;
+const MIN_REFRESH_DELAY_MS = 5_000;
 
 interface AuthContextValue {
   user: User | null;
@@ -27,72 +35,152 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+function getTokenRefreshDelayMs(token: string): number | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const decoded = JSON.parse(atob(normalized)) as { exp?: unknown };
+    if (typeof decoded.exp !== "number") return null;
+    const delay = decoded.exp * 1000 - Date.now() - REFRESH_LEAD_TIME_MS;
+    return Math.max(MIN_REFRESH_DELAY_MS, delay);
+  } catch {
+    return null;
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [isLoading, setIsLoading] = useState(() => Boolean(tokenStorage.get()));
+  const [isLoading, setIsLoading] = useState(true);
+  const refreshTimerRef = useRef<number | null>(null);
+
+  const clearRefreshTimer = useCallback(() => {
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+  }, []);
+
+  const performRefreshRef = useRef<() => Promise<string | null>>(async () => null);
+
+  const scheduleRefresh = useCallback(
+    (token: string) => {
+      clearRefreshTimer();
+      const delayMs = getTokenRefreshDelayMs(token);
+      if (delayMs === null) return;
+      refreshTimerRef.current = window.setTimeout(() => {
+        void performRefreshRef.current();
+      }, delayMs);
+    },
+    [clearRefreshTimer]
+  );
+
+  const performRefresh = useCallback(async (): Promise<string | null> => {
+    try {
+      const res = await authApi.refresh();
+      tokenStorage.set(res.access_token);
+      setUser(res.user);
+      scheduleRefresh(res.access_token);
+      return res.access_token;
+    } catch {
+      clearRefreshTimer();
+      tokenStorage.clear();
+      setUser(null);
+      return null;
+    }
+  }, [clearRefreshTimer, scheduleRefresh]);
+
+  useEffect(() => {
+    performRefreshRef.current = performRefresh;
+  }, [performRefresh]);
 
   useEffect(() => {
     setUnauthorizedListener(() => {
+      clearRefreshTimer();
+      tokenStorage.clear();
       setUser(null);
     });
-    return () => setUnauthorizedListener(null);
-  }, []);
+    setRefreshHandler(performRefresh);
+    return () => {
+      setUnauthorizedListener(null);
+      setRefreshHandler(null);
+      clearRefreshTimer();
+    };
+  }, [clearRefreshTimer, performRefresh]);
 
   useEffect(() => {
-    if (!tokenStorage.get()) {
-      setIsLoading(false);
-      return;
-    }
-
     let active = true;
-    authApi
-      .getMe()
-      .then((me) => {
-        if (active) setUser(me);
-      })
-      .catch((err) => {
+    const existingToken = tokenStorage.get();
+
+    const restore = async () => {
+      try {
+        if (existingToken) {
+          const me = await authApi.getMe();
+          if (active) {
+            setUser(me);
+            scheduleRefresh(existingToken);
+          }
+          return;
+        }
+        const res = await authApi.refresh();
+        if (active) {
+          tokenStorage.set(res.access_token);
+          setUser(res.user);
+          scheduleRefresh(res.access_token);
+        }
+      } catch (err) {
         if (active) {
           if (err instanceof ApiError && err.status === 401) {
             tokenStorage.clear();
           }
+          clearRefreshTimer();
           setUser(null);
         }
-      })
-      .finally(() => {
+      } finally {
         if (active) setIsLoading(false);
-      });
+      }
+    };
+
+    void restore();
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [clearRefreshTimer, scheduleRefresh]);
 
-  const login = useCallback(async (payload: LoginPayload) => {
-    const res = await authApi.login(payload);
-    tokenStorage.set(res.access_token);
-    setUser(res.user);
-    return res.user;
-  }, []);
+  const login = useCallback(
+    async (payload: LoginPayload) => {
+      const res = await authApi.login(payload);
+      tokenStorage.set(res.access_token);
+      setUser(res.user);
+      scheduleRefresh(res.access_token);
+      return res.user;
+    },
+    [scheduleRefresh]
+  );
 
-  const register = useCallback(async (payload: RegisterPayload) => {
-    const res = await authApi.register(payload);
-    tokenStorage.set(res.access_token);
-    setUser(res.user);
-    return res.user;
-  }, []);
+  const register = useCallback(
+    async (payload: RegisterPayload) => {
+      const res = await authApi.register(payload);
+      tokenStorage.set(res.access_token);
+      setUser(res.user);
+      scheduleRefresh(res.access_token);
+      return res.user;
+    },
+    [scheduleRefresh]
+  );
 
   const logout = useCallback(async () => {
+    clearRefreshTimer();
     try {
-      if (tokenStorage.get()) {
-        await authApi.logout();
-      }
+      await authApi.logout();
     } catch {
-      // Ignore network errors during stateless Bearer logout.
+      // Ignore network errors during logout; always clear local state.
     } finally {
       tokenStorage.clear();
       setUser(null);
     }
-  }, []);
+  }, [clearRefreshTimer]);
 
   const updateProfile = useCallback(async (fullName: string) => {
     const updated = await authApi.updateMe(fullName);
