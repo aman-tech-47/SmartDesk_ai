@@ -12,7 +12,25 @@ export interface User {
   full_name: string;
   email: string;
   is_active: boolean;
+  is_email_verified: boolean;
   created_at: string;
+}
+
+export interface RegisterResponse {
+  user: User;
+  verification_required: boolean;
+  message: string;
+}
+
+export interface MessageResponse {
+  message: string;
+}
+
+export interface EmailPreferences {
+  workspace_emails: boolean;
+  task_emails: boolean;
+  project_emails: boolean;
+  calendar_emails: boolean;
 }
 
 export interface AuthResponse {

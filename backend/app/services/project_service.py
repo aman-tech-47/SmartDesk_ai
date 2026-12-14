@@ -10,6 +10,7 @@ from app.models.note import Note
 from app.models.project import Project, ProjectMember, ProjectStatus
 from app.models.task import Task, TaskStatus
 from app.models.user import User
+from app.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
 from app.schemas.project import (
     ProjectCreateRequest,
     ProjectDetailResponse,
@@ -17,6 +18,8 @@ from app.schemas.project import (
     ProjectResponse,
     ProjectUpdateRequest,
 )
+from app.services.email import EmailService
+from app.services.email.formatting import format_date_label
 from app.services.task_service import (
     ensure_membership,
     ensure_utc,
@@ -172,6 +175,35 @@ def create_project(
 
     db.commit()
     loaded = _load_project_or_404(db, project.id)
+    workspace = db.get(Workspace, loaded.workspace_id)
+    workspace_name = workspace.name if workspace else "Workspace"
+    due_label = format_date_label(loaded.due_date)
+    email_service = EmailService()
+
+    for member in loaded.members:
+        member_user = member.user
+        if (
+            member_user is not None
+            and member_user.is_active
+            and member_user.id != current_user.id
+        ):
+            mail = email_service.build_project_assigned_email(
+                recipient_name=member_user.full_name,
+                project_id=str(loaded.id),
+                project_name=loaded.name,
+                project_description=loaded.description,
+                added_by_name=current_user.full_name,
+                due_date_label=due_label,
+                workspace_name=workspace_name,
+            )
+            email_service.enqueue_email(
+                db,
+                recipient=member_user.email,
+                rendered=mail,
+                category="project",
+                user_id=member_user.id,
+            )
+
     return serialize_project(loaded, {})
 
 
@@ -207,6 +239,12 @@ def update_project(
     ensure_membership(db, project.workspace_id, current_user.id)
 
     fields = payload.model_fields_set
+    previous_status = project.status
+    previous_name = project.name
+    previous_description = project.description
+    previous_start = project.start_date
+    previous_due = project.due_date
+    previous_member_ids = {m.user_id for m in project.members}
 
     if "name" in fields:
         if payload.name is None:
@@ -255,6 +293,136 @@ def update_project(
     db.commit()
 
     refreshed = _load_project_or_404(db, project.id)
+    workspace = db.get(Workspace, refreshed.workspace_id)
+    workspace_name = workspace.name if workspace else "Workspace"
+    email_service = EmailService()
+    due_label = format_date_label(refreshed.due_date)
+
+    added_member_ids: set[UUID] = set()
+    for member in refreshed.members:
+        member_user = member.user
+        if (
+            member_user is not None
+            and member_user.is_active
+            and member_user.id not in previous_member_ids
+            and member_user.id != current_user.id
+        ):
+            added_member_ids.add(member_user.id)
+            assign_mail = email_service.build_project_assigned_email(
+                recipient_name=member_user.full_name,
+                project_id=str(refreshed.id),
+                project_name=refreshed.name,
+                project_description=refreshed.description,
+                added_by_name=current_user.full_name,
+                due_date_label=due_label,
+                workspace_name=workspace_name,
+            )
+            email_service.enqueue_email(
+                db,
+                recipient=member_user.email,
+                rendered=assign_mail,
+                category="project",
+                user_id=member_user.id,
+            )
+
+    completed_recipients: set[UUID] = set()
+    if (
+        previous_status != ProjectStatus.COMPLETED
+        and refreshed.status == ProjectStatus.COMPLETED
+    ):
+        recipient_map: dict[UUID, User] = {}
+        if (
+            refreshed.created_by is not None
+            and refreshed.created_by.is_active
+            and refreshed.created_by.id != current_user.id
+        ):
+            recipient_map[refreshed.created_by.id] = refreshed.created_by
+
+        admin_rows = db.scalars(
+            select(WorkspaceMember)
+            .options(selectinload(WorkspaceMember.user))
+            .where(
+                WorkspaceMember.workspace_id == refreshed.workspace_id,
+                WorkspaceMember.role.in_([WorkspaceRole.OWNER, WorkspaceRole.ADMIN]),
+            )
+        ).all()
+        for admin_row in admin_rows:
+            admin_user = admin_row.user
+            if (
+                admin_user is not None
+                and admin_user.is_active
+                and admin_user.id != current_user.id
+            ):
+                recipient_map[admin_user.id] = admin_user
+
+        for uid, recipient_user in recipient_map.items():
+            completed_recipients.add(uid)
+            comp_mail = email_service.build_project_completed_email(
+                recipient_name=recipient_user.full_name,
+                project_id=str(refreshed.id),
+                project_name=refreshed.name,
+                completed_by_name=current_user.full_name,
+                workspace_name=workspace_name,
+            )
+            email_service.enqueue_email(
+                db,
+                recipient=recipient_user.email,
+                rendered=comp_mail,
+                category="project",
+                user_id=uid,
+            )
+
+    change_notes: list[str] = []
+    if refreshed.name != previous_name:
+        change_notes.append(f"Name updated to \"{refreshed.name}\"")
+    if refreshed.description != previous_description:
+        change_notes.append("Description updated")
+    if refreshed.start_date != previous_start:
+        change_notes.append("Start date updated")
+    if refreshed.due_date != previous_due:
+        change_notes.append("Target date updated")
+    if (
+        refreshed.status != previous_status
+        and refreshed.status != ProjectStatus.COMPLETED
+    ):
+        change_notes.append(f"Status changed to {refreshed.status.value}")
+
+    if change_notes:
+        update_recipients: dict[UUID, User] = {}
+        excluded_ids = {current_user.id} | added_member_ids | completed_recipients
+        if (
+            refreshed.created_by is not None
+            and refreshed.created_by.is_active
+            and refreshed.created_by.id not in excluded_ids
+        ):
+            update_recipients[refreshed.created_by.id] = refreshed.created_by
+        for member in refreshed.members:
+            member_user = member.user
+            if (
+                member_user is not None
+                and member_user.is_active
+                and member_user.id not in excluded_ids
+            ):
+                update_recipients[member_user.id] = member_user
+
+        summary = "; ".join(change_notes)
+        for uid, recipient_user in update_recipients.items():
+            upd_mail = email_service.build_project_update_email(
+                recipient_name=recipient_user.full_name,
+                project_id=str(refreshed.id),
+                project_name=refreshed.name,
+                updated_by_name=current_user.full_name,
+                changes_summary=summary,
+                workspace_name=workspace_name,
+            )
+            email_service.enqueue_email(
+                db,
+                recipient=recipient_user.email,
+                rendered=upd_mail,
+                category="project",
+                user_id=uid,
+            )
+
     stats_map = project_task_stats_map(db, [refreshed.id])
     return serialize_project(refreshed, stats_map)
 

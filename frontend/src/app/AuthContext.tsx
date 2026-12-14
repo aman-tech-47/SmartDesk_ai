@@ -19,7 +19,7 @@ import {
   type RegisterPayload,
 } from "../services/authApi";
 import { tokenStorage } from "../services/tokenStorage";
-import type { User } from "../types/api";
+import type { RegisterResponse, User } from "../types/api";
 
 const REFRESH_LEAD_TIME_MS = 60_000;
 const MIN_REFRESH_DELAY_MS = 5_000;
@@ -28,7 +28,7 @@ interface AuthContextValue {
   user: User | null;
   isLoading: boolean;
   login: (payload: LoginPayload) => Promise<User>;
-  register: (payload: RegisterPayload) => Promise<User>;
+  register: (payload: RegisterPayload) => Promise<RegisterResponse>;
   logout: () => Promise<void>;
   updateProfile: (fullName: string) => Promise<User>;
 }
@@ -161,13 +161,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = useCallback(
     async (payload: RegisterPayload) => {
-      const res = await authApi.register(payload);
-      tokenStorage.set(res.access_token);
-      setUser(res.user);
-      scheduleRefresh(res.access_token);
-      return res.user;
+      clearRefreshTimer();
+      tokenStorage.clear();
+      setUser(null);
+      return authApi.register(payload);
     },
-    [scheduleRefresh]
+    [clearRefreshTimer]
   );
 
   const logout = useCallback(async () => {

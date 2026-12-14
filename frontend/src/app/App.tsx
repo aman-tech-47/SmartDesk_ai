@@ -4,9 +4,12 @@ import { AuthProvider, useAuth } from "./AuthContext";
 import { WorkspaceProvider } from "./WorkspaceContext";
 import { AppShell } from "../components/layout/AppShell";
 import { LoadingState } from "../components/ui/LoadingState";
+import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
 import { LandingPage } from "../features/auth/LandingPage";
 import { LoginPage } from "../features/auth/LoginPage";
 import { RegisterPage } from "../features/auth/RegisterPage";
+import { ResetPasswordPage } from "../features/auth/ResetPasswordPage";
+import { VerifyEmailPage } from "../features/auth/VerifyEmailPage";
 import { NotFoundPage } from "../features/common/NotFoundPage";
 import { CalendarPage } from "../features/calendar/CalendarPage";
 import { DashboardPage } from "../features/dashboard/DashboardPage";
@@ -81,6 +84,9 @@ export function AppRoutes() {
           </PublicOnlyRoute>
         }
       />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route
         path="/onboarding/workspace"
         element={

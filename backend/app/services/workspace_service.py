@@ -29,6 +29,7 @@ from app.schemas.workspace import (
     WorkspaceResponse,
     WorkspaceUpdateRequest,
 )
+from app.services.email import EmailService
 from app.services.notification_service import add_notification
 
 
@@ -268,6 +269,25 @@ def create_workspace_invitation(
         .where(WorkspaceInvitation.id == invitation.id)
     )
     assert loaded is not None
+
+    if invited_user is None or invited_user.is_active:
+        email_service = EmailService()
+        rendered = email_service.build_workspace_invitation_email(
+            recipient_name=invited_user.full_name if invited_user is not None else None,
+            workspace_name=workspace.name,
+            inviter_name=current_user.full_name,
+            role=payload.role.value,
+            invitation_token=loaded.token,
+        )
+        email_service.enqueue_email(
+            db,
+            recipient=loaded.email,
+            rendered=rendered,
+            category="workspace",
+            user_id=invited_user.id if invited_user is not None else None,
+            idempotency_key=f"ws-invite:{loaded.id}",
+        )
+
     return _serialize_invitation(loaded)
 
 
@@ -343,7 +363,8 @@ def accept_invitation(
             WorkspaceMember.user_id == current_user.id,
         )
     )
-    if existing_member is None:
+    was_added = existing_member is None
+    if was_added:
         membership = WorkspaceMember(
             workspace_id=invitation.workspace_id,
             user_id=current_user.id,
@@ -358,6 +379,60 @@ def accept_invitation(
     invitation.accepted_at = datetime.now(UTC)
     db.add(invitation)
     db.commit()
+
+    workspace_name = invitation.workspace.name
+    email_service = EmailService()
+
+    inviter = db.get(User, invitation.invited_by_id)
+    if inviter is not None and inviter.is_active and inviter.id != current_user.id:
+        accepted_mail = email_service.build_invitation_accepted_email(
+            recipient_name=inviter.full_name,
+            workspace_name=workspace_name,
+            accepted_by_name=current_user.full_name,
+            role=membership.role.value,
+        )
+        email_service.enqueue_email(
+            db,
+            recipient=inviter.email,
+            rendered=accepted_mail,
+            category="workspace",
+            user_id=inviter.id,
+            idempotency_key=f"ws-invite-accepted:{invitation.id}",
+        )
+
+    if was_added:
+        admin_rows = db.scalars(
+            select(WorkspaceMember)
+            .options(selectinload(WorkspaceMember.user))
+            .where(
+                WorkspaceMember.workspace_id == invitation.workspace_id,
+                WorkspaceMember.role.in_([WorkspaceRole.OWNER, WorkspaceRole.ADMIN]),
+            )
+        ).all()
+        notified_ids: set[UUID] = {current_user.id, invitation.invited_by_id}
+        for admin_member in admin_rows:
+            admin_user = admin_member.user
+            if (
+                admin_user is None
+                or not admin_user.is_active
+                or admin_user.id in notified_ids
+            ):
+                continue
+            notified_ids.add(admin_user.id)
+            added_mail = email_service.build_workspace_member_added_email(
+                recipient_name=admin_user.full_name,
+                workspace_name=workspace_name,
+                member_name=current_user.full_name,
+                role=membership.role.value,
+            )
+            email_service.enqueue_email(
+                db,
+                recipient=admin_user.email,
+                rendered=added_mail,
+                category="workspace",
+                user_id=admin_user.id,
+                idempotency_key=f"ws-member-added:{invitation.id}:{admin_user.id}",
+            )
 
     return get_workspace_summary(db, membership)
 
@@ -425,8 +500,27 @@ def remove_workspace_member(
             detail="Workspace owner cannot be removed.",
         )
 
+    target_user = db.get(User, target_user_id)
+    workspace = db.get(Workspace, actor_membership.workspace_id)
+    actor_user = db.get(User, actor_membership.user_id)
+
     db.delete(target_membership)
     db.commit()
+
+    if target_user is not None and target_user.is_active and workspace is not None:
+        email_service = EmailService()
+        removed_mail = email_service.build_workspace_member_removed_email(
+            recipient_name=target_user.full_name,
+            workspace_name=workspace.name,
+            removed_by_name=actor_user.full_name if actor_user else "Workspace administrator",
+        )
+        email_service.enqueue_email(
+            db,
+            recipient=target_user.email,
+            rendered=removed_mail,
+            category="workspace",
+            user_id=target_user.id,
+        )
 
 
 def delete_workspace(db: Session, membership: WorkspaceMember) -> None:

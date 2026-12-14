@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs
 from uuid import UUID
 
 from fastapi.testclient import TestClient
@@ -9,6 +10,21 @@ from app.core.config import Settings, get_settings
 from app.core.security import decode_access_token, hash_refresh_token
 from app.models.refresh_session import RefreshSession
 from app.models.user import User
+from app.services.email.provider import InMemoryEmailProvider, get_email_provider
+
+
+def _verify_captured_email(client: TestClient, email: str) -> None:
+    provider = get_email_provider()
+    assert isinstance(provider, InMemoryEmailProvider)
+    for msg in reversed(provider.sent_messages):
+        if msg.recipient == email.strip().lower():
+            for line in msg.text_body.splitlines():
+                if "token=" in line:
+                    token = parse_qs(f"token={line.split('token=')[-1].strip()}")["token"][0]
+                    res = client.post("/api/v1/auth/verify-email", json={"token": token})
+                    assert res.status_code == 200
+                    return
+    raise AssertionError(f"Missing verification email for {email}")
 
 
 def test_refresh_rotation_reuse_detection_and_csrf_origin(
@@ -25,12 +41,20 @@ def test_refresh_rotation_reuse_detection_and_csrf_origin(
         },
     )
     assert reg_res.status_code == 201
-    reg_data = reg_res.json()
+    assert "access_token" not in reg_res.json()
+    _verify_captured_email(client, "refresh@example.com")
+
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": "refresh@example.com", "password": "StrongPass123!"},
+    )
+    assert login_res.status_code == 200
+    reg_data = login_res.json()
     claims = decode_access_token(reg_data["access_token"])
     assert claims is not None
     assert claims["exp"] - claims["iat"] == settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
 
-    set_cookie_header = reg_res.headers.get("set-cookie", "")
+    set_cookie_header = login_res.headers.get("set-cookie", "")
     assert "HttpOnly" in set_cookie_header
     assert "Path=/api/v1/auth" in set_cookie_header
 
@@ -87,6 +111,7 @@ def test_separate_device_sessions_and_absolute_30_day_cap(
             "password": "StrongPass123!",
         },
     )
+    _verify_captured_email(client, "multi@example.com")
 
     # Device A login
     login_a = client.post(
@@ -175,9 +200,15 @@ def test_revocation_on_password_change_and_inactive_user(
         },
     )
     assert reg_res.status_code == 201
-    access_token = reg_res.json()["access_token"]
-    user_id = UUID(reg_res.json()["user"]["id"])
-    refresh_1 = reg_res.cookies.get(settings.REFRESH_COOKIE_NAME)
+    _verify_captured_email(client, "revoke@example.com")
+    login_1 = client.post(
+        "/api/v1/auth/login",
+        json={"email": "revoke@example.com", "password": "OldPassword123!"},
+    )
+    assert login_1.status_code == 200
+    access_token = login_1.json()["access_token"]
+    user_id = UUID(login_1.json()["user"]["id"])
+    refresh_1 = login_1.cookies.get(settings.REFRESH_COOKIE_NAME)
     assert refresh_1 is not None
 
     # Second device login

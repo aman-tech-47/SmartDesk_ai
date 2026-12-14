@@ -1,7 +1,10 @@
+from urllib.parse import parse_qs, urlparse
+
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.core.security import create_access_token, decode_access_token
+from app.services.email.provider import InMemoryEmailProvider, get_email_provider
 
 
 def test_postgres_url_normalization() -> None:
@@ -19,6 +22,18 @@ def test_postgres_url_normalization() -> None:
     )
 
 
+def _extract_token_for(email: str) -> str:
+    provider = get_email_provider()
+    assert isinstance(provider, InMemoryEmailProvider)
+    for msg in reversed(provider.sent_messages):
+        if msg.recipient == email.strip().lower():
+            for line in msg.text_body.splitlines():
+                if "token=" in line:
+                    url = line.split("token=")[-1].strip()
+                    return parse_qs(f"token={url}")["token"][0]
+    raise AssertionError(f"No verification token found for {email}")
+
+
 def _register_and_login(
     client: TestClient, full_name: str, email: str, password: str = "StrongPass123!"
 ) -> dict:
@@ -27,7 +42,15 @@ def _register_and_login(
         json={"full_name": full_name, "email": email, "password": password},
     )
     assert response.status_code == 201
-    return response.json()
+    token = _extract_token_for(email)
+    verify_res = client.post("/api/v1/auth/verify-email", json={"token": token})
+    assert verify_res.status_code == 200
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login_res.status_code == 200
+    return login_res.json()
 
 
 def test_health_endpoint(client: TestClient) -> None:

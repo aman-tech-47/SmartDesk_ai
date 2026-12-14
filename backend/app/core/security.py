@@ -58,6 +58,18 @@ def generate_refresh_token() -> str:
 
 
 def hash_refresh_token(raw_token: str) -> str:
+    """Return a SHA-256 hex digest for storing tokens without plaintext persistence."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def generate_action_token() -> str:
+    """Generate a cryptographically random URL-safe verification or reset token."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_action_token(raw_token: str) -> str:
+    """Hash a single-use action token with SHA-256 for safe database lookup."""
+    return hash_refresh_token(raw_token)
     """Compute a deterministic SHA-256 hex digest for DB storage."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 

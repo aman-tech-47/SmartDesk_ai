@@ -1,10 +1,12 @@
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.models.workspace import WorkspaceMember, WorkspaceRole
+from app.services.email.provider import InMemoryEmailProvider, get_email_provider
 
 
 def _register_user(
@@ -15,7 +17,23 @@ def _register_user(
         json={"full_name": full_name, "email": email, "password": password},
     )
     assert response.status_code == 201
-    return response.json()
+    provider = get_email_provider()
+    assert isinstance(provider, InMemoryEmailProvider)
+    for msg in reversed(provider.sent_messages):
+        if msg.recipient == email.strip().lower():
+            for line in msg.text_body.splitlines():
+                if "token=" in line:
+                    token = parse_qs(f"token={line.split('token=')[-1].strip()}")["token"][0]
+                    verify_res = client.post("/api/v1/auth/verify-email", json={"token": token})
+                    assert verify_res.status_code == 200
+                    break
+            break
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login_res.status_code == 200
+    return login_res.json()
 
 
 def _auth_headers(token: str) -> dict[str, str]:
