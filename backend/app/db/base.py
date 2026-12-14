@@ -1,11 +1,15 @@
 from app.db.session import Base
+from app.models.auth_action_token import AuthActionToken, AuthTokenPurpose
+from app.models.email_log import EmailLog, EmailLogStatus
 from app.models.event import Event, EventParticipant
 from app.models.note import Note
 from app.models.notification import Notification, NotificationType
 from app.models.project import Project, ProjectMember, ProjectStatus
 from app.models.refresh_session import RefreshSession
+from app.models.reminder_dispatch import ReminderDispatch
 from app.models.task import Task, TaskPriority, TaskStatus
 from app.models.user import User
+from app.models.user_email_preference import UserEmailPreference
 from app.models.workspace import (
     InvitationStatus,
     Workspace,
@@ -15,7 +19,11 @@ from app.models.workspace import (
 )
 
 __all__ = [
+    "AuthActionToken",
+    "AuthTokenPurpose",
     "Base",
+    "EmailLog",
+    "EmailLogStatus",
     "Event",
     "EventParticipant",
     "InvitationStatus",
@@ -26,10 +34,12 @@ __all__ = [
     "ProjectMember",
     "ProjectStatus",
     "RefreshSession",
+    "ReminderDispatch",
     "Task",
     "TaskPriority",
     "TaskStatus",
     "User",
+    "UserEmailPreference",
     "Workspace",
     "WorkspaceInvitation",
     "WorkspaceMember",

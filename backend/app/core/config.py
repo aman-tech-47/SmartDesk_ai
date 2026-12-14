@@ -28,10 +28,57 @@ class Settings(BaseSettings):
     COOKIE_SECURE: bool | None = None
     COOKIE_SAMESITE: Literal["lax", "strict", "none"] | None = None
 
+    FRONTEND_URL: str = "http://localhost:5173"
+
+    EMAIL_ENABLED: bool = False
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = ""
+    SMTP_FROM_NAME: str = "Workspace Notifications"
+    SMTP_USE_TLS: bool = True
+    SMTP_TIMEOUT_SECONDS: int = 10
+
+    EMAIL_VERIFICATION_EXPIRE_MINUTES: int = 30
+    PASSWORD_RESET_EXPIRE_MINUTES: int = 30
+    RATE_LIMIT_ENABLED: bool = True
+    EMAIL_RATE_LIMIT_MAX_REQUESTS: int = 3
+    EMAIL_RATE_LIMIT_WINDOW_SECONDS: int = 300
+    TASK_REMINDER_MINUTES: int = 60
+    PROJECT_REMINDER_HOURS: int = 24
+    EVENT_REMINDER_MINUTES: int = 60
+    EMAIL_WORKER_ENABLED: bool = True
+    EMAIL_WORKER_POLL_SECONDS: int = 15
+    EMAIL_MAX_ATTEMPTS: int = 5
+
     CORS_ORIGINS: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+
+    @field_validator("FRONTEND_URL", mode="before")
+    @classmethod
+    def normalize_frontend_url(cls, value: str) -> str:
+        """Trim trailing slashes so generated links join cleanly."""
+        if isinstance(value, str):
+            cleaned = value.strip().rstrip("/")
+            return cleaned or "http://localhost:5173"
+        return value
+
+    @field_validator("SMTP_PORT")
+    @classmethod
+    def validate_smtp_port(cls, value: int) -> int:
+        if not 1 <= value <= 65535:
+            raise ValueError("SMTP_PORT must be between 1 and 65535.")
+        return value
+
+    @field_validator("SMTP_TIMEOUT_SECONDS")
+    @classmethod
+    def validate_smtp_timeout(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("SMTP_TIMEOUT_SECONDS must be at least 1.")
+        return value
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
@@ -84,6 +131,20 @@ class Settings(BaseSettings):
         if self.COOKIE_SAMESITE is not None:
             return self.COOKIE_SAMESITE
         return "none" if self.is_production else "lax"
+
+    @property
+    def effective_smtp_from_email(self) -> str:
+        return self.SMTP_FROM_EMAIL.strip() or self.SMTP_USERNAME.strip()
+
+    @property
+    def is_smtp_configured(self) -> bool:
+        return bool(
+            self.SMTP_HOST.strip()
+            and self.SMTP_PORT > 0
+            and self.SMTP_USERNAME.strip()
+            and self.SMTP_PASSWORD.strip()
+            and self.effective_smtp_from_email
+        )
 
 
 @lru_cache

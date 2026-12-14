@@ -1,15 +1,11 @@
 import { useState, type FormEvent } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { ApiError } from "../../services/apiClient";
+import { authApi } from "../../services/authApi";
 
 export function RegisterPage() {
   const { register } = useAuth();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const from =
-    (location.state as { from?: string } | null)?.from ||
-    "/onboarding/workspace";
 
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -18,6 +14,12 @@ export function RegisterPage() {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const [registeredEmail, setRegisteredEmail] = useState<string | null>(null);
+  const [verificationNotice, setVerificationNotice] = useState<string | null>(
+    null
+  );
+  const [resending, setResending] = useState(false);
 
   const validate = (): boolean => {
     const errors: Record<string, string> = {};
@@ -44,12 +46,13 @@ export function RegisterPage() {
 
     setSubmitting(true);
     try {
-      await register({
+      const response = await register({
         full_name: fullName.trim(),
         email: email.trim(),
         password,
       });
-      navigate(from, { replace: true });
+      setRegisteredEmail(response.user.email);
+      setVerificationNotice(response.message);
     } catch (err) {
       setFormError(
         err instanceof ApiError
@@ -60,6 +63,81 @@ export function RegisterPage() {
       setSubmitting(false);
     }
   };
+
+  const handleResend = async () => {
+    if (!registeredEmail) return;
+    setFormError(null);
+    setResending(true);
+    try {
+      const res = await authApi.resendVerification(registeredEmail);
+      setVerificationNotice(res.message);
+    } catch (err) {
+      setFormError(
+        err instanceof ApiError
+          ? err.message
+          : "Unable to resend verification email right now."
+      );
+    } finally {
+      setResending(false);
+    }
+  };
+
+  if (registeredEmail) {
+    return (
+      <main className="auth-page">
+        <div className="auth-card">
+          <div className="auth-header">
+            <Link to="/" className="brand-mark">
+              <span className="brand-badge">S</span>
+              <span>SmartDesk</span>
+            </Link>
+            <h1>Verify your email</h1>
+            <p>
+              We sent a verification link to <strong>{registeredEmail}</strong>.
+            </p>
+          </div>
+
+          {formError && (
+            <div className="alert alert-error" role="alert">
+              <span>{formError}</span>
+            </div>
+          )}
+
+          {verificationNotice && (
+            <div className="alert alert-info" role="status">
+              <span>{verificationNotice}</span>
+            </div>
+          )}
+
+          <p style={{ fontSize: "0.95rem", color: "#475569", marginBottom: 16 }}>
+            Please verify your email address within 30 minutes before logging
+            in. If you do not see the email, check your spam folder or request a
+            new link below.
+          </p>
+
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ width: "100%", marginBottom: 12 }}
+            onClick={() => void handleResend()}
+            disabled={resending}
+          >
+            {resending
+              ? "Sending Verification Email..."
+              : "Resend Verification Email"}
+          </button>
+
+          <Link
+            to="/login"
+            className="btn btn-primary"
+            style={{ width: "100%", display: "inline-block", textAlign: "center" }}
+          >
+            Go to Log In
+          </Link>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="auth-page">

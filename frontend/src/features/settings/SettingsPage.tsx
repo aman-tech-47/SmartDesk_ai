@@ -4,6 +4,8 @@ import { useWorkspace } from "../../app/WorkspaceContext";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { Modal } from "../../components/ui/Modal";
 import { ApiError } from "../../services/apiClient";
+import { authApi } from "../../services/authApi";
+import type { EmailPreferences } from "../../types/api";
 
 export function SettingsPage() {
   const { activeWorkspace, updateActiveWorkspace, deleteActiveWorkspace } =
@@ -15,6 +17,12 @@ export function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const [prefs, setPrefs] = useState<EmailPreferences | null>(null);
+  const [prefsLoading, setPrefsLoading] = useState(true);
+  const [prefsSaving, setPrefsSaving] = useState(false);
+  const [prefsError, setPrefsError] = useState<string | null>(null);
+  const [prefsSuccess, setPrefsSuccess] = useState<string | null>(null);
+
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirmName, setConfirmName] = useState("");
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -25,6 +33,55 @@ export function SettingsPage() {
     setError(null);
     setSuccess(null);
   }, [activeWorkspace?.id, activeWorkspace?.name]);
+
+  useEffect(() => {
+    let active = true;
+    if (typeof authApi.getEmailPreferences !== "function") {
+      setPrefsLoading(false);
+      return;
+    }
+    authApi
+      .getEmailPreferences()
+      .then((data) => {
+        if (active) setPrefs(data);
+      })
+      .catch((err) => {
+        if (active) {
+          setPrefsError(
+            err instanceof ApiError
+              ? err.message
+              : "Could not load email preferences."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setPrefsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSavePreferences = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!prefs) return;
+    setPrefsError(null);
+    setPrefsSuccess(null);
+    setPrefsSaving(true);
+    try {
+      const updated = await authApi.updateEmailPreferences(prefs);
+      setPrefs(updated);
+      setPrefsSuccess("Email notification preferences saved.");
+    } catch (err) {
+      setPrefsError(
+        err instanceof ApiError
+          ? err.message
+          : "Unable to save email preferences."
+      );
+    } finally {
+      setPrefsSaving(false);
+    }
+  };
 
   const canEdit =
     activeWorkspace?.role === "owner" || activeWorkspace?.role === "admin";
@@ -141,6 +198,109 @@ export function SettingsPage() {
               </button>
             )}
           </form>
+        </div>
+
+        <div className="card">
+          <h2 style={{ marginTop: 0, fontSize: "1.1rem" }}>
+            Email Notifications
+          </h2>
+          <p className="text-muted-sm" style={{ marginTop: 0 }}>
+            Choose which activity emails you want to receive. Security emails
+            (account verification, password resets, and password changes) remain
+            enabled.
+          </p>
+
+          {prefsError && <ErrorAlert message={prefsError} />}
+          {prefsSuccess && (
+            <div className="alert alert-success" role="status">
+              <span>{prefsSuccess}</span>
+            </div>
+          )}
+
+          {prefsLoading ? (
+            <p className="text-muted-sm">Loading email preferences...</p>
+          ) : prefs ? (
+            <form onSubmit={handleSavePreferences}>
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 10,
+                  marginBottom: 16,
+                }}
+              >
+                <label
+                  style={{ display: "flex", alignItems: "center", gap: 8 }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={prefs.workspace_emails}
+                    onChange={(e) =>
+                      setPrefs((prev) =>
+                        prev
+                          ? { ...prev, workspace_emails: e.target.checked }
+                          : prev
+                      )
+                    }
+                  />
+                  <span>Workspace invitations and membership updates</span>
+                </label>
+                <label
+                  style={{ display: "flex", alignItems: "center", gap: 8 }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={prefs.task_emails}
+                    onChange={(e) =>
+                      setPrefs((prev) =>
+                        prev ? { ...prev, task_emails: e.target.checked } : prev
+                      )
+                    }
+                  />
+                  <span>Task assignments, reminders, overdue alerts, and completion</span>
+                </label>
+                <label
+                  style={{ display: "flex", alignItems: "center", gap: 8 }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={prefs.project_emails}
+                    onChange={(e) =>
+                      setPrefs((prev) =>
+                        prev
+                          ? { ...prev, project_emails: e.target.checked }
+                          : prev
+                      )
+                    }
+                  />
+                  <span>Project assignments, updates, deadlines, and completion</span>
+                </label>
+                <label
+                  style={{ display: "flex", alignItems: "center", gap: 8 }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={prefs.calendar_emails}
+                    onChange={(e) =>
+                      setPrefs((prev) =>
+                        prev
+                          ? { ...prev, calendar_emails: e.target.checked }
+                          : prev
+                      )
+                    }
+                  />
+                  <span>Event invitations, updates, reminders, and cancellations</span>
+                </label>
+              </div>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={prefsSaving}
+              >
+                {prefsSaving ? "Saving..." : "Save Email Preferences"}
+              </button>
+            </form>
+          ) : null}
         </div>
 
         {isOwner && activeWorkspace && (

@@ -46,7 +46,39 @@ class UserResponse(BaseModel):
     full_name: str
     email: str
     is_active: bool
+    is_email_verified: bool
     created_at: datetime
+
+
+class RegisterResponse(BaseModel):
+    """Response returned on registration (verification required before login)."""
+
+    user: UserResponse
+    verification_required: bool = True
+    message: str
+
+
+class VerifyEmailRequest(BaseModel):
+    """Payload to verify a user's email address with a single-use token."""
+
+    token: str = Field(min_length=16, max_length=512)
+
+
+class ResendVerificationRequest(BaseModel):
+    """Payload to request a new verification email."""
+
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        return str(value).strip().lower()
+
+
+class MessageResponse(BaseModel):
+    """Generic safe informational message response."""
+
+    message: str
 
 
 class UserUpdateRequest(BaseModel):
@@ -76,3 +108,41 @@ class ChangePasswordRequest(BaseModel):
 
     current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Payload to request a password reset email."""
+
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        return str(value).strip().lower()
+
+
+class ResetPasswordRequest(BaseModel):
+    """Payload to reset a password using a single-use token."""
+
+    token: str = Field(min_length=16, max_length=512)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class EmailPreferencesResponse(BaseModel):
+    """User preferences for optional notification categories."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    workspace_emails: bool
+    task_emails: bool
+    project_emails: bool
+    calendar_emails: bool
+
+
+class EmailPreferencesUpdateRequest(BaseModel):
+    """Partial update payload for user email preferences."""
+
+    workspace_emails: bool | None = None
+    task_emails: bool | None = None
+    project_emails: bool | None = None
+    calendar_emails: bool | None = None

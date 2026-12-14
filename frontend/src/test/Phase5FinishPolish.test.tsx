@@ -20,6 +20,8 @@ vi.mock("../services/authApi", () => ({
     logout: vi.fn(),
     updateMe: vi.fn(),
     changePassword: vi.fn(),
+    getEmailPreferences: vi.fn(),
+    updateEmailPreferences: vi.fn(),
   },
 }));
 
@@ -70,6 +72,7 @@ const MOCK_USER = {
   full_name: "Alex Rivera",
   email: "alex@example.com",
   is_active: true,
+  is_email_verified: true,
   created_at: "2026-12-04T00:00:00Z",
 };
 
@@ -120,6 +123,18 @@ describe("SmartDesk Phase 5 Reports, Search, Profile & Settings", () => {
     sessionStorage.clear();
     tokenStorage.set("valid-jwt");
     vi.mocked(authApi.getMe).mockResolvedValue(MOCK_USER);
+    vi.mocked(authApi.getEmailPreferences).mockResolvedValue({
+      workspace_emails: true,
+      task_emails: true,
+      project_emails: true,
+      calendar_emails: true,
+    });
+    vi.mocked(authApi.updateEmailPreferences).mockResolvedValue({
+      workspace_emails: true,
+      task_emails: false,
+      project_emails: true,
+      calendar_emails: true,
+    });
     vi.mocked(workspaceApi.list).mockResolvedValue([MOCK_WORKSPACE]);
     vi.mocked(workspaceApi.listMembers).mockResolvedValue(MOCK_MEMBERS);
     vi.mocked(notificationApi.list).mockResolvedValue({
@@ -292,5 +307,38 @@ describe("SmartDesk Phase 5 Reports, Search, Profile & Settings", () => {
     await waitFor(() => {
       expect(workspaceApi.remove).toHaveBeenCalledWith("ws-1");
     });
+  });
+
+  it("loads and saves user email notification preferences on Settings", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/app/settings"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    const taskCheckbox = await screen.findByLabelText(
+      /Task assignments, reminders, overdue alerts, and completion/i
+    );
+    expect(taskCheckbox).toBeChecked();
+
+    await user.click(taskCheckbox);
+    expect(taskCheckbox).not.toBeChecked();
+
+    await user.click(
+      screen.getByRole("button", { name: /Save Email Preferences/i })
+    );
+
+    await waitFor(() => {
+      expect(authApi.updateEmailPreferences).toHaveBeenCalledWith({
+        workspace_emails: true,
+        task_emails: false,
+        project_emails: true,
+        calendar_emails: true,
+      });
+    });
+    expect(
+      await screen.findByText(/Email notification preferences saved/i)
+    ).toBeInTheDocument();
   });
 });
