@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.security import decode_access_token, hash_refresh_token
 from app.models.refresh_session import RefreshSession
 from app.models.user import User
@@ -15,6 +15,7 @@ def test_refresh_rotation_reuse_detection_and_csrf_origin(
     client: TestClient, db_session: Session
 ) -> None:
     settings = get_settings()
+    assert Settings(_env_file=None).ACCESS_TOKEN_EXPIRE_MINUTES == 5
     reg_res = client.post(
         "/api/v1/auth/register",
         json={
@@ -27,7 +28,7 @@ def test_refresh_rotation_reuse_detection_and_csrf_origin(
     reg_data = reg_res.json()
     claims = decode_access_token(reg_data["access_token"])
     assert claims is not None
-    assert claims["exp"] - claims["iat"] == 5 * 60
+    assert claims["exp"] - claims["iat"] == settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
 
     set_cookie_header = reg_res.headers.get("set-cookie", "")
     assert "HttpOnly" in set_cookie_header
@@ -164,6 +165,7 @@ def test_revocation_on_password_change_and_inactive_user(
     client: TestClient, db_session: Session
 ) -> None:
     settings = get_settings()
+    assert Settings(_env_file=None).ACCESS_TOKEN_EXPIRE_MINUTES == 5
     reg_res = client.post(
         "/api/v1/auth/register",
         json={
