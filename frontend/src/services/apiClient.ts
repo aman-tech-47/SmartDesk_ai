@@ -15,7 +15,11 @@ export class ApiError extends Error {
 }
 
 type UnauthorizedListener = () => void;
+type RefreshHandler = () => Promise<string | null>;
+
 let unauthorizedListener: UnauthorizedListener | null = null;
+let refreshHandler: RefreshHandler | null = null;
+let refreshInFlight: Promise<string | null> | null = null;
 
 export function setUnauthorizedListener(
   listener: UnauthorizedListener | null
@@ -23,26 +27,92 @@ export function setUnauthorizedListener(
   unauthorizedListener = listener;
 }
 
-interface RequestOptions extends Omit<RequestInit, "body"> {
-  body?: unknown;
+export function setRefreshHandler(handler: RefreshHandler | null): void {
+  refreshHandler = handler;
 }
 
-export async function apiRequest<T>(
+export function runSingleFlightRefresh(): Promise<string | null> {
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+
+  const executor: RefreshHandler =
+    refreshHandler ??
+    (async () => {
+      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "X-Requested-With": "XMLHttpRequest",
+        },
+      });
+      if (!response.ok) {
+        return null;
+      }
+      const data = (await response.json()) as { access_token?: string };
+      if (!data.access_token) {
+        return null;
+      }
+      tokenStorage.set(data.access_token);
+      return data.access_token;
+    });
+
+  refreshInFlight = executor().finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
+}
+
+interface RequestOptions extends Omit<RequestInit, "body"> {
+  body?: unknown;
+  _retried?: boolean;
+}
+
+function shouldAttemptRefresh(path: string): boolean {
+  return (
+    path !== "/auth/login" &&
+    path !== "/auth/register" &&
+    path !== "/auth/refresh" &&
+    path !== "/auth/logout"
+  );
+}
+
+export async function apiRequestRaw(
   path: string,
   options: RequestOptions = {}
-): Promise<T> {
-  const { body, headers, ...rest } = options;
+): Promise<Response> {
+  const { body, headers, _retried = false, ...rest } = options;
   const token = tokenStorage.get();
 
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...rest,
+    credentials: "include",
     headers: {
+      "X-Requested-With": "XMLHttpRequest",
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...headers,
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
+
+  if (response.status === 401 && !_retried && shouldAttemptRefresh(path)) {
+    const newToken = await runSingleFlightRefresh();
+    if (newToken) {
+      return apiRequestRaw(path, { ...options, _retried: true });
+    }
+    tokenStorage.clear();
+    unauthorizedListener?.();
+  }
+
+  return response;
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: RequestOptions = {}
+): Promise<T> {
+  const response = await apiRequestRaw(path, options);
 
   if (response.status === 204) {
     return undefined as T;
@@ -55,10 +125,6 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
-    if (response.status === 401 && token && !path.startsWith("/auth/")) {
-      tokenStorage.clear();
-      unauthorizedListener?.();
-    }
     const detail = extractErrorMessage(data, response.status);
     throw new ApiError(response.status, detail);
   }

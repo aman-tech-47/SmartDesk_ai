@@ -33,6 +33,12 @@ export const authApi = {
     });
   },
 
+  refresh(): Promise<AuthResponse> {
+    return apiRequest<AuthResponse>("/auth/refresh", {
+      method: "POST",
+    });
+  },
+
   getMe(): Promise<User> {
     return apiRequest<User>("/users/me");
   },

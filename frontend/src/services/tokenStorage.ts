@@ -1,15 +1,15 @@
-const TOKEN_STORAGE_KEY = "smartdesk_access_token";
+let accessToken: string | null = null;
 
 export const tokenStorage = {
   get(): string | null {
-    return sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    return accessToken;
   },
 
   set(token: string): void {
-    sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    accessToken = token;
   },
 
   clear(): void {
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    accessToken = null;
   },
 };

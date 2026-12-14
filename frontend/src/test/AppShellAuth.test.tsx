@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../app/App";
+import { ApiError } from "../services/apiClient";
 import { authApi } from "../services/authApi";
 import { dashboardApi } from "../services/dashboardApi";
 import { tokenStorage } from "../services/tokenStorage";
@@ -14,6 +15,7 @@ vi.mock("../services/authApi", () => ({
     login: vi.fn(),
     register: vi.fn(),
     logout: vi.fn(),
+    refresh: vi.fn(),
     updateMe: vi.fn(),
   },
 }));
@@ -39,6 +41,10 @@ describe("SmartDesk Phase 1 Auth + Workspace + App Shell", () => {
     vi.clearAllMocks();
     localStorage.clear();
     sessionStorage.clear();
+    tokenStorage.clear();
+    vi.mocked(authApi.refresh).mockRejectedValue(
+      new ApiError(401, "No active session.")
+    );
     vi.mocked(dashboardApi.getSummary).mockResolvedValue({
       workspace_id: "ws-1",
       counts: {
@@ -136,7 +142,7 @@ describe("SmartDesk Phase 1 Auth + Workspace + App Shell", () => {
       </MemoryRouter>
     );
 
-    await user.type(screen.getByLabelText("Email"), "alex@example.com");
+    await user.type(await screen.findByLabelText("Email"), "alex@example.com");
     await user.type(screen.getByLabelText("Password"), "StrongPass123!");
     await user.click(screen.getByRole("button", { name: "Log In" }));
 
@@ -144,6 +150,7 @@ describe("SmartDesk Phase 1 Auth + Workspace + App Shell", () => {
       expect(screen.getByText(/Welcome, Alex/i)).toBeInTheDocument();
     });
     expect(tokenStorage.get()).toBe("jwt-token-123");
+    expect(sessionStorage.getItem("smartdesk_access_token")).toBeNull();
 
     const sidebarNav = screen.getByRole("navigation", {
       name: "Workspace navigation",

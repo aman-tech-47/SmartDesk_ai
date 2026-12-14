@@ -67,7 +67,9 @@ export function ProfilePage() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setPwSuccess("Password updated successfully.");
+      setPwSuccess(
+        "Password updated successfully. All active sessions have been revoked."
+      );
     } catch (err) {
       setPwError(
         err instanceof ApiError ? err.message : "Could not change password."
