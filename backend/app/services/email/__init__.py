@@ -1,4 +1,5 @@
 from app.services.email.provider import (
+    BrevoEmailProvider,
     EmailConfigurationError,
     EmailError,
     EmailMessagePayload,
@@ -12,6 +13,7 @@ from app.services.email.provider import (
 from app.services.email.service import EmailService
 
 __all__ = [
+    "BrevoEmailProvider",
     "EmailConfigurationError",
     "EmailError",
     "EmailMessagePayload",

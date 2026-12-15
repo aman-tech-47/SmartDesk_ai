@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     FRONTEND_URL: str = "http://localhost:5173"
 
     EMAIL_ENABLED: bool = False
+    EMAIL_PROVIDER: Literal["smtp", "brevo"] = "smtp"
+    BREVO_API_KEY: str = ""
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
     SMTP_USERNAME: str = ""
@@ -56,6 +58,14 @@ class Settings(BaseSettings):
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+
+    @field_validator("EMAIL_PROVIDER", mode="before")
+    @classmethod
+    def normalize_email_provider(cls, value: str) -> str:
+        """Normalize provider name before Literal validation."""
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
 
     @field_validator("FRONTEND_URL", mode="before")
     @classmethod
@@ -145,6 +155,10 @@ class Settings(BaseSettings):
             and self.SMTP_PASSWORD.strip()
             and self.effective_smtp_from_email
         )
+
+    @property
+    def is_brevo_configured(self) -> bool:
+        return bool(self.BREVO_API_KEY.strip() and self.effective_smtp_from_email)
 
 
 @lru_cache
