@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import json
 import smtplib
 import socket
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.models.email_log import EmailLogStatus
 from app.services.email import (
+    BrevoEmailProvider,
     EmailConfigurationError,
     EmailMessagePayload,
     EmailService,
@@ -15,7 +20,10 @@ from app.services.email import (
     PermanentEmailError,
     SmtpEmailProvider,
     TransientEmailError,
+    get_email_provider,
 )
+from app.services.email.provider import BREVO_API_URL, set_email_provider_override
+from app.services.email.worker import process_pending_emails
 
 
 def _smtp_settings(**overrides) -> Settings:
@@ -287,3 +295,184 @@ def test_email_templates_render_html_text_escape_xss_and_avoid_hardcoded_brandin
         assert service.deliver(recipient="user@example.com", rendered=item) is True
 
     assert len(provider.sent_messages) == 21
+
+
+def _brevo_settings(**overrides) -> Settings:
+    defaults = {
+        "EMAIL_ENABLED": True,
+        "EMAIL_PROVIDER": "brevo",
+        "BREVO_API_KEY": "xkeysib-secret-brevo-key",
+        "SMTP_FROM_EMAIL": "sender@example.com",
+        "SMTP_FROM_NAME": "Workspace Notifications",
+        "SMTP_TIMEOUT_SECONDS": 8,
+    }
+    defaults.update(overrides)
+    return Settings(_env_file=None, **defaults)
+
+
+def test_email_provider_factory_switches_between_smtp_and_brevo() -> None:
+    prev = get_email_provider()
+    try:
+        set_email_provider_override(None)
+        smtp_provider = get_email_provider(Settings(_env_file=None))
+        assert isinstance(smtp_provider, SmtpEmailProvider)
+
+        brevo_provider = get_email_provider(_brevo_settings(EMAIL_PROVIDER=" BREVO "))
+        assert isinstance(brevo_provider, BrevoEmailProvider)
+    finally:
+        set_email_provider_override(prev)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, EMAIL_PROVIDER="unknown_provider")
+
+
+def test_brevo_provider_sends_expected_http_payload() -> None:
+    captured: list[tuple[str, dict[str, str], dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(
+            (
+                str(request.url),
+                dict(request.headers),
+                json.loads(request.content.decode("utf-8")),
+            )
+        )
+        return httpx.Response(201, json={"messageId": "<msg-123@brevo>"})
+
+    transport = httpx.MockTransport(handler)
+    with httpx.Client(transport=transport) as client:
+        provider = BrevoEmailProvider(settings=_brevo_settings(), http_client=client)
+        provider.send(
+            EmailMessagePayload(
+                recipient="Recipient@Example.com",
+                subject="Verify your email address",
+                html_body="<p>Verify here</p>",
+                text_body="Verify here",
+                email_type="email_verification",
+                reply_to="reply@example.com",
+            )
+        )
+
+    assert len(captured) == 1
+    url, headers, body = captured[0]
+    assert url == BREVO_API_URL
+    assert headers.get("api-key") == "xkeysib-secret-brevo-key"
+    assert body["sender"] == {
+        "name": "Workspace Notifications",
+        "email": "sender@example.com",
+    }
+    assert body["to"] == [{"email": "recipient@example.com"}]
+    assert body["subject"] == "Verify your email address"
+    assert body["htmlContent"] == "<p>Verify here</p>"
+    assert body["textContent"] == "Verify here"
+    assert body["replyTo"] == {"email": "reply@example.com"}
+
+
+def test_brevo_provider_configuration_and_error_classification(caplog) -> None:
+    payload = EmailMessagePayload(
+        recipient="user@example.com",
+        subject="Hello",
+        html_body="<p>Body</p>",
+        text_body="Body",
+        email_type="test",
+    )
+
+    with pytest.raises(EmailConfigurationError):
+        BrevoEmailProvider(settings=_brevo_settings(EMAIL_ENABLED=False)).send(payload)
+
+    with pytest.raises(EmailConfigurationError):
+        BrevoEmailProvider(settings=_brevo_settings(BREVO_API_KEY="")).send(payload)
+
+    with pytest.raises(EmailConfigurationError):
+        BrevoEmailProvider(settings=_brevo_settings(SMTP_FROM_EMAIL="")).send(payload)
+
+    with pytest.raises(PermanentEmailError):
+        BrevoEmailProvider(settings=_brevo_settings()).send(
+            EmailMessagePayload(
+                recipient="user@example.com",
+                subject="Bad\r\nHeader",
+                html_body="<p>Hi</p>",
+                text_body="Hi",
+                email_type="test",
+            )
+        )
+
+    def make_client(status_code: int, json_body: dict) -> httpx.Client:
+        return httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(status_code, json=json_body)
+            )
+        )
+
+    caplog.clear()
+    with make_client(401, {"code": "unauthorized", "message": "Key not enabled"}) as c:
+        with pytest.raises(PermanentEmailError) as auth_exc:
+            BrevoEmailProvider(settings=_brevo_settings(), http_client=c).send(payload)
+        assert "xkeysib-secret-brevo-key" not in str(auth_exc.value)
+        assert "xkeysib-secret-brevo-key" not in caplog.text
+
+    with make_client(400, {"code": "invalid_parameter", "message": "Bad recipient"}) as c:
+        with pytest.raises(PermanentEmailError):
+            BrevoEmailProvider(settings=_brevo_settings(), http_client=c).send(payload)
+
+    with make_client(429, {"code": "too_many_requests", "message": "Rate limited"}) as c:
+        with pytest.raises(TransientEmailError):
+            BrevoEmailProvider(settings=_brevo_settings(), http_client=c).send(payload)
+
+    with make_client(503, {"message": "Upstream unavailable"}) as c:
+        with pytest.raises(TransientEmailError):
+            BrevoEmailProvider(settings=_brevo_settings(), http_client=c).send(payload)
+
+    def raise_timeout(_: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out")
+
+    with httpx.Client(transport=httpx.MockTransport(raise_timeout)) as c:
+        with pytest.raises(TransientEmailError):
+            BrevoEmailProvider(settings=_brevo_settings(), http_client=c).send(payload)
+
+    def raise_connect(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection dropped")
+
+    with httpx.Client(transport=httpx.MockTransport(raise_connect)) as c:
+        with pytest.raises(TransientEmailError):
+            BrevoEmailProvider(settings=_brevo_settings(), http_client=c).send(payload)
+
+
+def test_outbox_worker_retries_brevo_transient_failure_then_succeeds(db_session) -> None:
+    attempts = {"count": 0}
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(503, json={"message": "Temporary outage"})
+        return httpx.Response(201, json={"messageId": "<ok-1>"})
+
+    settings = _brevo_settings(EMAIL_MAX_ATTEMPTS=3)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        provider = BrevoEmailProvider(settings=settings, http_client=client)
+        service = EmailService(provider=provider, settings=settings)
+        rendered = service.build_welcome_email(recipient_name="Sam")
+        log_row = service.enqueue_email(
+            db_session,
+            recipient="sam@example.com",
+            rendered=rendered,
+            dispatch_now=False,
+        )
+        assert log_row is not None
+
+        process_pending_emails(db_session, provider=provider, settings=settings)
+        db_session.refresh(log_row)
+        assert log_row.status == EmailLogStatus.PENDING.value
+        assert log_row.attempts == 1
+        assert "Temporary outage" in (log_row.error_message or "")
+
+        # Fast-forward retry window and run second cycle -> succeeds
+        log_row.next_retry_at = log_row.created_at
+        db_session.add(log_row)
+        db_session.commit()
+
+        process_pending_emails(db_session, provider=provider, settings=settings)
+        db_session.refresh(log_row)
+        assert log_row.status == EmailLogStatus.SENT.value
+        assert log_row.attempts == 2
+        assert attempts["count"] == 2

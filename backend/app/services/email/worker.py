@@ -15,6 +15,7 @@ from app.core.config import Settings, get_settings
 from app.db.session import SessionLocal
 from app.models.email_log import EmailLog, EmailLogStatus
 from app.services.email.provider import (
+    BrevoEmailProvider,
     EmailError,
     EmailMessagePayload,
     EmailProvider,
@@ -146,7 +147,7 @@ def process_email_log(
     active_provider = provider or get_email_provider(active_settings)
 
     if not active_settings.EMAIL_ENABLED and isinstance(
-        active_provider, SmtpEmailProvider
+        active_provider, (SmtpEmailProvider, BrevoEmailProvider)
     ):
         log_row.attempts += 1
         log_row.status = EmailLogStatus.FAILED.value
@@ -185,11 +186,12 @@ def process_email_log(
         db.add(log_row)
         db.commit()
         logger.warning(
-            "Transient email failure id=%s type=%s attempts=%s/%s",
+            "Transient email failure id=%s type=%s attempts=%s/%s reason=%s",
             log_row.id,
             log_row.email_type,
             attempts,
             log_row.max_attempts,
+            log_row.error_message,
         )
         return False
     except (PermanentEmailError, EmailError, Exception) as exc:

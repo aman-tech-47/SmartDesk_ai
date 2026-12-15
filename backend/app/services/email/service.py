@@ -13,6 +13,7 @@ from app.core.config import Settings, get_settings
 from app.models.email_log import EmailLog, EmailLogStatus
 from app.services.email.preferences import is_email_category_enabled
 from app.services.email.provider import (
+    BrevoEmailProvider,
     EmailError,
     EmailMessagePayload,
     EmailProvider,
@@ -82,7 +83,7 @@ class EmailService:
         )
         if (
             not self._settings.EMAIL_ENABLED
-            and isinstance(self._provider, SmtpEmailProvider)
+            and isinstance(self._provider, (SmtpEmailProvider, BrevoEmailProvider))
         ):
             logger.info("Email delivery skipped because EMAIL_ENABLED=false (%s).", rendered.email_type)
             return False

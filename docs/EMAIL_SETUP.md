@@ -1,6 +1,6 @@
-# SmartDesk — Complete Email System Plan (`feature/email-system`)
+# SmartDesk — Complete Email System Plan (`feature/email-system` & `feature/brevo-email-provider`)
 
-This document defines the architecture, database migrations, security rules, notification triggers, frontend flows, and 20-phase implementation plan for the centralized email notification system on branch **`feature/email-system`** (branched from `DEV` at `6204bd0`).
+This document defines the architecture, database migrations, security rules, notification triggers, frontend flows, and provider support for the centralized email notification system (originally built on `feature/email-system` from `DEV` at `6204bd0`, extended with Brevo HTTPS support on `feature/brevo-email-provider`).
 
 ---
 
@@ -41,6 +41,9 @@ This document defines the architecture, database migrations, security rules, not
 
 ```env
 EMAIL_ENABLED=false
+EMAIL_PROVIDER=smtp
+BREVO_API_KEY=
+
 SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
 SMTP_USERNAME=
@@ -66,8 +69,9 @@ EMAIL_MAX_ATTEMPTS=5
 
 * **Provider Abstraction** (`backend/app/services/email/provider.py`):
   * `EmailMessagePayload` dataclass + `EmailProvider` interface (`send(payload)`).
-  * `SmtpEmailProvider`: stdlib `smtplib.SMTP` with `starttls()`, timeout, header-injection validation, clean error classification (`TransientEmailError` vs `PermanentEmailError`).
-  * `MockEmailProvider` / test double for automated tests.
+  * `SmtpEmailProvider` (`EMAIL_PROVIDER=smtp`, default): stdlib `smtplib.SMTP` with `starttls()`, timeout, header-injection validation, clean error classification (`TransientEmailError` vs `PermanentEmailError`).
+  * `BrevoEmailProvider` (`EMAIL_PROVIDER=brevo`): HTTPS API provider using `POST https://api.brevo.com/v3/smtp/email` via `httpx` (port `443`, bypassing Render Free tier blocks on outbound SMTP ports `25`/`465`/`587`), reusing `SMTP_FROM_EMAIL` (or `SMTP_USERNAME` fallback), `SMTP_FROM_NAME`, and `SMTP_TIMEOUT_SECONDS`, with safe diagnostic logging and retry classification (`429`/`5xx`/network timeouts -> `TransientEmailError`; `401`/`403`/other `4xx` -> `PermanentEmailError`).
+  * `InMemoryEmailProvider` / test double for automated tests.
 * **Templates** (`backend/app/services/email/templates.py`):
   * Shared responsive HTML base layout + plain-text wrapper; HTML-escaped dynamic fields; zero hardcoded app branding (`from_name` / neutral wording).
   * Separate render functions for all 21 supported notifications (excluding New-login alerts, Email-address-changed, Ownership-transfer, Task-comment mentions, Daily/Weekly summaries, Report-ready, Workspace announcements).
