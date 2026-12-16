@@ -81,9 +81,10 @@ export function AppShell() {
   const [unreadCount, setUnreadCount] = useState(0);
 
   const topbarRef = useRef<HTMLElement>(null);
+  const userId = user?.id ?? null;
 
   const loadNotifications = useCallback(async () => {
-    if (!user) return;
+    if (!userId) return;
     try {
       const data = await notificationApi.list({ page_size: 5 });
       setRecentNotifications(data.items);
@@ -91,7 +92,7 @@ export function AppShell() {
     } catch {
       // Ignore transient notification fetch failures in shell.
     }
-  }, [user]);
+  }, [userId]);
 
   useEffect(() => {
     void loadNotifications();
@@ -264,9 +265,10 @@ export function AppShell() {
           </Link>
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="btn btn-ghost btn-sm sidebar-toggle"
             onClick={() => setSidebarCollapsed((prev) => !prev)}
             aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
           >
             {sidebarCollapsed ? (
               <PanelLeftOpen size={17} />
