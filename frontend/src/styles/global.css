@@ -211,6 +211,8 @@ button {
   font-weight: 700;
   font-size: 1.08rem;
   color: var(--text);
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .brand-badge {
@@ -403,6 +405,18 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.sidebar-toggle {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin-left: auto;
+}
+
+.sidebar.collapsed .sidebar-header .brand-mark {
+  display: none;
 }
 
 .sidebar-nav {

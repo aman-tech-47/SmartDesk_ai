@@ -79,7 +79,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const res = await authApi.refresh();
       tokenStorage.set(res.access_token);
-      setUser(res.user);
+      // Routine token refresh must keep the existing user reference when the
+      // identity is unchanged, so dependent contexts do not re-run effects.
+      setUser((prev) =>
+        prev && prev.id === res.user.id ? prev : res.user
+      );
       scheduleRefresh(res.access_token);
       return res.access_token;
     } catch {
