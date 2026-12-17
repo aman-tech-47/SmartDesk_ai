@@ -24,6 +24,7 @@ import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { useWorkspace } from "../../app/WorkspaceContext";
 import { getNotificationRoute } from "../../features/notifications/NotificationsPage";
+import { ZunoLogo } from "../branding/ZunoLogo";
 import { ApiError } from "../../services/apiClient";
 import { notificationApi } from "../../services/notificationApi";
 import { searchApi } from "../../services/searchApi";
@@ -31,6 +32,7 @@ import type { AppNotification, SearchResultItem } from "../../types/api";
 import { ErrorAlert } from "../ui/ErrorAlert";
 import { LoadingState } from "../ui/LoadingState";
 import { Modal } from "../ui/Modal";
+import { ThemeToggle } from "../ui/ThemeToggle";
 
 const NAV_ITEMS = [
   { to: "/app/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -259,9 +261,13 @@ export function AppShell() {
             to="/app/dashboard"
             className="brand-mark"
             onClick={() => setMobileMenuOpen(false)}
+            aria-label="Zuno dashboard"
           >
-            <span className="brand-badge">S</span>
-            {!sidebarCollapsed && <span>SmartDesk</span>}
+            {sidebarCollapsed ? (
+              <ZunoLogo variant="mark" size={28} />
+            ) : (
+              <ZunoLogo size={26} />
+            )}
           </Link>
           <button
             type="button"
@@ -300,7 +306,10 @@ export function AppShell() {
             <button
               type="button"
               className="btn btn-ghost btn-sm mobile-menu-btn"
-              onClick={() => setMobileMenuOpen(true)}
+              onClick={() => {
+                setSidebarCollapsed(false);
+                setMobileMenuOpen(true);
+              }}
               aria-label="Open navigation menu"
             >
               <Menu size={20} />
@@ -421,6 +430,8 @@ export function AppShell() {
           </div>
 
           <div className="topbar-right">
+            <ThemeToggle />
+
             <div className="dropdown-wrapper">
               <button
                 type="button"

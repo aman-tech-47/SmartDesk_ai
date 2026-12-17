@@ -89,7 +89,7 @@ export function ReportsPage() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.setAttribute("download", "smartdesk-report.csv");
+      link.setAttribute("download", "zuno-report.csv");
       document.body.appendChild(link);
       link.click();
       link.remove();

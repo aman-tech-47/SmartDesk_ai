@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { ApiError } from "../../services/apiClient";
+import { ZunoLogo } from "../../components/branding/ZunoLogo";
 import { authApi } from "../../services/authApi";
 
 export function RegisterPage() {
@@ -87,9 +88,8 @@ export function RegisterPage() {
       <main className="auth-page">
         <div className="auth-card">
           <div className="auth-header">
-            <Link to="/" className="brand-mark">
-              <span className="brand-badge">S</span>
-              <span>SmartDesk</span>
+            <Link to="/" className="brand-mark" aria-label="Zuno home">
+              <ZunoLogo size={28} />
             </Link>
             <h1>Verify your email</h1>
             <p>
@@ -109,7 +109,7 @@ export function RegisterPage() {
             </div>
           )}
 
-          <p style={{ fontSize: "0.95rem", color: "#475569", marginBottom: 16 }}>
+          <p style={{ fontSize: "0.95rem", color: "var(--text-muted)", marginBottom: 16 }}>
             Please verify your email address within 30 minutes before logging
             in. If you do not see the email, check your spam folder or request a
             new link below.
@@ -143,9 +143,8 @@ export function RegisterPage() {
     <main className="auth-page">
       <div className="auth-card">
         <div className="auth-header">
-          <Link to="/" className="brand-mark">
-            <span className="brand-badge">S</span>
-            <span>SmartDesk</span>
+          <Link to="/" className="brand-mark" aria-label="Zuno home">
+            <ZunoLogo size={28} />
           </Link>
           <h1>Create your account</h1>
           <p>Start organizing your tasks, projects, and events.</p>

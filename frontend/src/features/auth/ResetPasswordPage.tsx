@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ApiError } from "../../services/apiClient";
+import { ZunoLogo } from "../../components/branding/ZunoLogo";
 import { authApi } from "../../services/authApi";
 
 export function ResetPasswordPage() {
@@ -49,9 +50,8 @@ export function ResetPasswordPage() {
     <main className="auth-page">
       <div className="auth-card">
         <div className="auth-header">
-          <Link to="/" className="brand-mark">
-            <span className="brand-badge">S</span>
-            <span>SmartDesk</span>
+          <Link to="/" className="brand-mark" aria-label="Zuno home">
+            <ZunoLogo size={28} />
           </Link>
           <h1>Choose a new password</h1>
           <p>Enter a strong new password for your account.</p>

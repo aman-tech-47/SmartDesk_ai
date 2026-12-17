@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ApiError } from "../../services/apiClient";
+import { ZunoLogo } from "../../components/branding/ZunoLogo";
 import { authApi } from "../../services/authApi";
 import type { MessageResponse } from "../../types/api";
 
@@ -100,9 +101,8 @@ export function VerifyEmailPage() {
     <main className="auth-page">
       <div className="auth-card">
         <div className="auth-header">
-          <Link to="/" className="brand-mark">
-            <span className="brand-badge">S</span>
-            <span>SmartDesk</span>
+          <Link to="/" className="brand-mark" aria-label="Zuno home">
+            <ZunoLogo size={28} />
           </Link>
           <h1>
             {status === "loading" && "Verifying your email"}
