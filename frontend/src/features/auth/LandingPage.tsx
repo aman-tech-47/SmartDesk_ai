@@ -1,6 +1,8 @@
 import { Calendar, CheckSquare, FolderKanban, ShieldCheck } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
+import { ZunoLogo } from "../../components/branding/ZunoLogo";
+import { ThemeToggle } from "../../components/ui/ThemeToggle";
 
 const FEATURES = [
   {
@@ -36,14 +38,14 @@ export function LandingPage() {
     <div>
       <header className="public-header">
         <div className="public-header-inner">
-          <Link to="/" className="brand-mark">
-            <span className="brand-badge">S</span>
-            <span>SmartDesk</span>
+          <Link to="/" className="brand-mark" aria-label="Zuno home">
+            <ZunoLogo size={28} />
           </Link>
           <nav className="public-nav" aria-label="Public navigation">
             <a href="#features" className="btn btn-ghost">
               Features
             </a>
+            <ThemeToggle />
             {user ? (
               <Link to="/app/dashboard" className="btn btn-primary">
                 Open Dashboard
@@ -69,7 +71,7 @@ export function LandingPage() {
             Organize tasks, projects, events, and notes in one calm workspace.
           </h1>
           <p className="hero-subtitle">
-            SmartDesk gives you and your team a single place to plan work,
+            Zuno gives you and your team a single place to plan work,
             coordinate events, track progress, and stay aligned—without the
             clutter of a ticketing system.
           </p>
@@ -108,9 +110,9 @@ export function LandingPage() {
 
       <footer className="public-footer">
         <div className="public-footer-inner">
-          <span>SmartDesk Workspace &mdash; Phase 1 Foundation</span>
+          <span>Zuno &mdash; one calm workspace for tasks, projects, and events.</span>
           <div className="footer-links">
-            <a href="#features">About SmartDesk</a>
+            <a href="#features">About Zuno</a>
             <Link to="/login">Sign In</Link>
             <Link to="/register">Create Account</Link>
           </div>

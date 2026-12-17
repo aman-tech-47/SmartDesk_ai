@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { ApiError } from "../../services/apiClient";
+import { ZunoLogo } from "../../components/branding/ZunoLogo";
 import { authApi } from "../../services/authApi";
 
 export function LoginPage() {
@@ -74,12 +75,11 @@ export function LoginPage() {
     <main className="auth-page">
       <div className="auth-card">
         <div className="auth-header">
-          <Link to="/" className="brand-mark">
-            <span className="brand-badge">S</span>
-            <span>SmartDesk</span>
+          <Link to="/" className="brand-mark" aria-label="Zuno home">
+            <ZunoLogo size={28} />
           </Link>
           <h1>Welcome back</h1>
-          <p>Sign in to open your SmartDesk workspace.</p>
+          <p>Sign in to open your Zuno workspace.</p>
         </div>
 
         {error && (
@@ -170,7 +170,7 @@ export function LoginPage() {
 
         <div className="auth-footer-links">
           <span>
-            New to SmartDesk?{" "}
+            New to Zuno?{" "}
             <Link to="/register" className="text-link">
               Create Account
             </Link>

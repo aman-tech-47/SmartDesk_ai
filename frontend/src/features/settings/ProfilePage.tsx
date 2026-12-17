@@ -90,7 +90,7 @@ export function ProfilePage() {
         <div>
           <h1 className="page-title">My Profile</h1>
           <p className="page-description">
-            View and update your personal SmartDesk account details.
+            View and update your personal Zuno account details.
           </p>
         </div>
         <button
