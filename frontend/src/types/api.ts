@@ -1,4 +1,4 @@
-export type WorkspaceRole = "owner" | "admin" | "member";
+export type WorkspaceRole = "owner" | "admin" | "member" | "viewer";
 
 export type TaskStatus = "todo" | "in_progress" | "blocked" | "completed";
 export type TaskPriority = "low" | "medium" | "high";
@@ -363,7 +363,25 @@ export interface WorkspaceInvitePreview {
   invited_by_name: string;
 }
 
-export type NotificationType = "task_assigned" | "workspace_invite";
+export type NotificationType =
+  | "task_assigned"
+  | "task_completed"
+  | "task_due_soon"
+  | "task_overdue"
+  | "workspace_invite"
+  | "workspace_invite_accepted"
+  | "workspace_member_joined"
+  | "workspace_member_removed"
+  | "workspace_role_changed"
+  | "workspace_ownership_transferred"
+  | "project_member_added"
+  | "project_status_changed"
+  | "project_completed"
+  | "project_due_soon"
+  | "event_participant_added"
+  | "event_updated"
+  | "event_cancelled"
+  | "event_reminder";
 
 export interface AppNotification {
   id: string;

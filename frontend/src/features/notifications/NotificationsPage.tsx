@@ -23,6 +23,8 @@ export function getNotificationRoute(item: AppNotification): string | null {
       return `/app/events/${item.related_entity_id}`;
     case "workspace_invite":
       return `/invite/${item.related_entity_id}`;
+    case "workspace":
+      return "/app/team";
     default:
       return null;
   }

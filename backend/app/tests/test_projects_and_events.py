@@ -222,13 +222,13 @@ def test_projects_crud_task_progress_and_unlink_on_delete(
         client.get(
             f"/api/v1/projects/{project_id}", headers=outsider_headers
         ).status_code
-        == 403
+        == 404
     )
     assert (
         client.delete(
             f"/api/v1/projects/{project_id}", headers=outsider_headers
         ).status_code
-        == 403
+        == 404
     )
 
     # Delete project retains tasks and unlinks project_id
@@ -417,7 +417,7 @@ def test_events_crud_readiness_dashboard_and_unlink_on_delete(
         client.get(
             f"/api/v1/events/{ev_id}", headers=outsider_headers
         ).status_code
-        == 403
+        == 404
     )
     assert (
         client.get(

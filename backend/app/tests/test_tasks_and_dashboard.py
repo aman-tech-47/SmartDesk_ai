@@ -154,7 +154,7 @@ def test_task_crud_validation_and_workspace_isolation(
     assert full_task["assignee"]["user_id"] == member_auth["user"]["id"]
     assert full_task["is_overdue"] is True
 
-    # Member can fetch task detail; outsider gets 403; unknown id gets 404
+    # Member can fetch task detail; outsider and unknown ids both get 404
     assert (
         client.get(
             f"/api/v1/tasks/{full_task['id']}", headers=member_headers
@@ -165,7 +165,7 @@ def test_task_crud_validation_and_workspace_isolation(
         client.get(
             f"/api/v1/tasks/{full_task['id']}", headers=outsider_headers
         ).status_code
-        == 403
+        == 404
     )
     assert (
         client.get(f"/api/v1/tasks/{uuid4()}", headers=owner_headers).status_code == 404
@@ -195,13 +195,13 @@ def test_task_crud_validation_and_workspace_isolation(
             json={"status": "blocked"},
             headers=outsider_headers,
         ).status_code
-        == 403
+        == 404
     )
     assert (
         client.delete(
             f"/api/v1/tasks/{minimal_task['id']}", headers=outsider_headers
         ).status_code
-        == 403
+        == 404
     )
 
     # Owner deletes task -> 204 then 404

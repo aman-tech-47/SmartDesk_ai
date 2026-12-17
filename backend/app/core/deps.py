@@ -5,10 +5,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.permissions import Capability, ensure_role_capability
 from app.core.security import decode_access_token
 from app.db.session import get_db
 from app.models.user import User
-from app.models.workspace import WorkspaceMember, WorkspaceRole
+from app.models.workspace import WorkspaceMember
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -73,25 +74,19 @@ def require_workspace_member(
     return membership
 
 
-def require_workspace_admin(
-    membership: WorkspaceMember = Depends(require_workspace_member),
-) -> WorkspaceMember:
-    """Verify the current user holds owner or admin role in the workspace."""
-    if membership.role not in (WorkspaceRole.OWNER, WorkspaceRole.ADMIN):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only workspace owners or admins can perform this action.",
-        )
-    return membership
+def require_workspace_capability(capability: Capability):
+    """Build a dependency that enforces one centralized workspace capability."""
+
+    def dependency(
+        membership: WorkspaceMember = Depends(require_workspace_member),
+    ) -> WorkspaceMember:
+        ensure_role_capability(membership.role, capability)
+        return membership
+
+    return dependency
 
 
-def require_workspace_owner(
-    membership: WorkspaceMember = Depends(require_workspace_member),
-) -> WorkspaceMember:
-    """Verify the current user is the owner of the workspace."""
-    if membership.role != WorkspaceRole.OWNER:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the workspace owner can perform this action.",
-        )
-    return membership
+require_workspace_admin = require_workspace_capability(Capability.WORKSPACE_MANAGE_MEMBERS)
+require_workspace_owner = require_workspace_capability(
+    Capability.WORKSPACE_TRANSFER_OWNERSHIP
+)

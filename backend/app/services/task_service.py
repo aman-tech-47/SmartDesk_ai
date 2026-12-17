@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.permissions import Capability
 from app.models.event import Event
 from app.models.notification import NotificationType
 from app.models.project import Project
@@ -22,9 +23,11 @@ from app.schemas.task import (
     TaskUpdateRequest,
     TaskUserSummary,
 )
+from app.services.authorization import ensure_membership, ensure_workspace_capability
 from app.services.email import EmailService
 from app.services.email.formatting import format_datetime_label
-from app.services.notification_service import add_notification
+from app.services.locking import acquire_sqlite_write_lock
+from app.services.notification_service import add_notification, notify_users
 
 
 def ensure_utc(dt: datetime | None) -> datetime | None:
@@ -80,43 +83,28 @@ def serialize_task(task: Task, now_utc: datetime | None = None) -> TaskResponse:
     )
 
 
-def ensure_membership(
-    db: Session, workspace_id: UUID, user_id: UUID
-) -> WorkspaceMember:
-    """Verify the given user belongs to the workspace or raise 403."""
-    membership = db.scalar(
-        select(WorkspaceMember).where(
-            WorkspaceMember.workspace_id == workspace_id,
-            WorkspaceMember.user_id == user_id,
-        )
-    )
-    if membership is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have access to this workspace.",
-        )
-    return membership
-
-
 def validate_workspace_user_ids(
     db: Session, workspace_id: UUID, user_ids: list[UUID], *, label: str = "Member"
 ) -> list[UUID]:
-    """Deduplicate and verify every user ID is a member of the workspace."""
+    """Deduplicate and verify every user ID is an active workspace member."""
     unique_ids = list(dict.fromkeys(user_ids))
     if not unique_ids:
         return []
     found_ids = set(
         db.scalars(
-            select(WorkspaceMember.user_id).where(
+            select(WorkspaceMember.user_id)
+            .join(User, User.id == WorkspaceMember.user_id)
+            .where(
                 WorkspaceMember.workspace_id == workspace_id,
                 WorkspaceMember.user_id.in_(unique_ids),
+                User.is_active.is_(True),
             )
         ).all()
     )
     if len(found_ids) != len(unique_ids):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"{label} must belong to the active workspace.",
+            detail=f"{label} must be an active member of the active workspace.",
         )
     return unique_ids
 
@@ -154,10 +142,32 @@ def task_load_options():
     )
 
 
-def _load_task_or_404(db: Session, task_id: UUID) -> Task:
-    task = db.scalar(
-        select(Task).options(*task_load_options()).where(Task.id == task_id)
+def _load_task_for_user_or_404(
+    db: Session,
+    task_id: UUID,
+    current_user: User,
+    *,
+    for_update: bool = False,
+) -> Task:
+    """Load a task only when the user belongs to its workspace (else 404)."""
+    statement = (
+        select(Task)
+        .join(
+            WorkspaceMember,
+            WorkspaceMember.workspace_id == Task.workspace_id,
+        )
+        .options(*task_load_options())
+        .where(
+            Task.id == task_id,
+            WorkspaceMember.user_id == current_user.id,
+        )
     )
+    if for_update:
+        acquire_sqlite_write_lock(db, Task, task_id)
+        statement = statement.with_for_update(of=Task).execution_options(
+            populate_existing=True
+        )
+    task = db.scalar(statement)
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -263,7 +273,9 @@ def create_task(
     db: Session, current_user: User, payload: TaskCreateRequest
 ) -> TaskResponse:
     """Create a new task after validating workspace, assignee, project, and event."""
-    ensure_membership(db, payload.workspace_id, current_user.id)
+    ensure_workspace_capability(
+        db, payload.workspace_id, current_user.id, Capability.RESOURCE_CREATE
+    )
     if payload.assignee_id is not None:
         validate_workspace_user_ids(
             db, payload.workspace_id, [payload.assignee_id], label="Assignee"
@@ -288,20 +300,22 @@ def create_task(
     db.flush()
 
     if payload.assignee_id is not None and payload.assignee_id != current_user.id:
-        add_notification(
+        notify_users(
             db,
-            user_id=payload.assignee_id,
             workspace_id=payload.workspace_id,
+            user_ids=[payload.assignee_id],
             notification_type=NotificationType.TASK_ASSIGNED,
             title=f"Task assigned: {payload.title}",
             message=f"{current_user.full_name} assigned you to \"{payload.title}\".",
             related_entity_type="task",
             related_entity_id=str(task.id),
+            exclude_user_ids=[current_user.id],
+            dedupe_key_prefix=f"task-assigned:{task.id}:created",
         )
 
     db.commit()
 
-    loaded = _load_task_or_404(db, task.id)
+    loaded = _load_task_for_user_or_404(db, task.id, current_user)
     if loaded.assignee is not None and loaded.assignee.id != current_user.id and loaded.assignee.is_active:
         workspace = db.get(Workspace, loaded.workspace_id)
         email_service = EmailService()
@@ -327,8 +341,7 @@ def create_task(
 
 def get_task(db: Session, task_id: UUID, current_user: User) -> TaskResponse:
     """Fetch a single task after verifying workspace membership."""
-    task = _load_task_or_404(db, task_id)
-    ensure_membership(db, task.workspace_id, current_user.id)
+    task = _load_task_for_user_or_404(db, task_id, current_user)
     return serialize_task(task)
 
 
@@ -336,12 +349,18 @@ def update_task(
     db: Session, task_id: UUID, current_user: User, payload: TaskUpdateRequest
 ) -> TaskResponse:
     """Partially update a task after verifying workspace and relationship rules."""
-    task = _load_task_or_404(db, task_id)
-    ensure_membership(db, task.workspace_id, current_user.id)
+    task = _load_task_for_user_or_404(
+        db, task_id, current_user, for_update=True
+    )
+    ensure_workspace_capability(
+        db, task.workspace_id, current_user.id, Capability.RESOURCE_EDIT
+    )
 
     fields = payload.model_fields_set
     previous_status = task.status
     previous_assignee_id = task.assignee_id
+    previous_updated = ensure_utc(task.updated_at)
+    state_key = previous_updated.isoformat() if previous_updated else "unknown"
 
     if "title" in fields:
         if payload.title is None:
@@ -394,21 +413,49 @@ def update_task(
         and task.assignee_id != previous_assignee_id
         and task.assignee_id != current_user.id
     ):
-        add_notification(
+        is_reassignment = previous_assignee_id is not None
+        notify_users(
             db,
-            user_id=task.assignee_id,
             workspace_id=task.workspace_id,
+            user_ids=[task.assignee_id],
             notification_type=NotificationType.TASK_ASSIGNED,
-            title=f"Task assigned: {task.title}",
-            message=f"{current_user.full_name} assigned you to \"{task.title}\".",
+            title=(
+                f"Task reassigned: {task.title}"
+                if is_reassignment
+                else f"Task assigned: {task.title}"
+            ),
+            message=(
+                f"{current_user.full_name} reassigned you to \"{task.title}\"."
+                if is_reassignment
+                else f"{current_user.full_name} assigned you to \"{task.title}\"."
+            ),
             related_entity_type="task",
             related_entity_id=str(task.id),
+            exclude_user_ids=[current_user.id],
+            dedupe_key_prefix=f"task-assigned:{task.id}:{state_key}",
+        )
+
+    if (
+        previous_status != TaskStatus.COMPLETED
+        and task.status == TaskStatus.COMPLETED
+    ):
+        notify_users(
+            db,
+            workspace_id=task.workspace_id,
+            user_ids=[task.created_by_id, task.assignee_id or task.created_by_id],
+            notification_type=NotificationType.TASK_COMPLETED,
+            title=f"Task completed: {task.title}",
+            message=f"{current_user.full_name} completed \"{task.title}\".",
+            related_entity_type="task",
+            related_entity_id=str(task.id),
+            exclude_user_ids=[current_user.id],
+            dedupe_key_prefix=f"task-completed:{task.id}:{state_key}",
         )
 
     db.add(task)
     db.commit()
 
-    refreshed = _load_task_or_404(db, task.id)
+    refreshed = _load_task_for_user_or_404(db, task.id, current_user)
     workspace = db.get(Workspace, refreshed.workspace_id)
     workspace_name = workspace.name if workspace else "Workspace"
     email_service = EmailService()
@@ -481,8 +528,12 @@ def update_task(
 
 
 def delete_task(db: Session, task_id: UUID, current_user: User) -> None:
-    """Delete a task after verifying workspace membership."""
-    task = _load_task_or_404(db, task_id)
-    ensure_membership(db, task.workspace_id, current_user.id)
+    """Delete a task after verifying workspace membership and permission."""
+    task = _load_task_for_user_or_404(
+        db, task_id, current_user, for_update=True
+    )
+    ensure_workspace_capability(
+        db, task.workspace_id, current_user.id, Capability.RESOURCE_DELETE
+    )
     db.delete(task)
     db.commit()

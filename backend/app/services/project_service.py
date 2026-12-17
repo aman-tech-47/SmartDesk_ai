@@ -6,7 +6,9 @@ from fastapi import HTTPException, status
 from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.permissions import Capability
 from app.models.note import Note
+from app.models.notification import NotificationType
 from app.models.project import Project, ProjectMember, ProjectStatus
 from app.models.task import Task, TaskStatus
 from app.models.user import User
@@ -18,10 +20,12 @@ from app.schemas.project import (
     ProjectResponse,
     ProjectUpdateRequest,
 )
+from app.services.authorization import ensure_workspace_capability
 from app.services.email import EmailService
 from app.services.email.formatting import format_date_label
+from app.services.locking import acquire_sqlite_write_lock
+from app.services.notification_service import notify_users
 from app.services.task_service import (
-    ensure_membership,
     ensure_utc,
     serialize_task,
     task_load_options,
@@ -31,11 +35,17 @@ from app.services.task_service import (
 
 
 def project_task_stats_map(
-    db: Session, project_ids: list[UUID]
+    db: Session,
+    project_ids: list[UUID],
+    *,
+    workspace_id: UUID | None = None,
 ) -> dict[UUID, tuple[int, int]]:
     """Return {project_id: (total_tasks, completed_tasks)} in one aggregated query."""
     if not project_ids:
         return {}
+    conditions = [Task.project_id.in_(project_ids)]
+    if workspace_id is not None:
+        conditions.append(Task.workspace_id == workspace_id)
     rows = db.execute(
         select(
             Task.project_id,
@@ -44,7 +54,7 @@ def project_task_stats_map(
                 func.sum(case((Task.status == TaskStatus.COMPLETED, 1), else_=0)), 0
             ),
         )
-        .where(Task.project_id.in_(project_ids))
+        .where(*conditions)
         .group_by(Task.project_id)
     ).all()
     return {
@@ -90,12 +100,32 @@ def _project_load_options():
     )
 
 
-def _load_project_or_404(db: Session, project_id: UUID) -> Project:
-    project = db.scalar(
+def _load_project_for_user_or_404(
+    db: Session,
+    project_id: UUID,
+    current_user: User,
+    *,
+    for_update: bool = False,
+) -> Project:
+    """Load a project only when the user belongs to its workspace (else 404)."""
+    statement = (
         select(Project)
+        .join(
+            WorkspaceMember,
+            WorkspaceMember.workspace_id == Project.workspace_id,
+        )
         .options(*_project_load_options())
-        .where(Project.id == project_id)
+        .where(
+            Project.id == project_id,
+            WorkspaceMember.user_id == current_user.id,
+        )
     )
+    if for_update:
+        acquire_sqlite_write_lock(db, Project, project_id)
+        statement = statement.with_for_update(of=Project).execution_options(
+            populate_existing=True
+        )
+    project = db.scalar(statement)
     if project is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -139,7 +169,9 @@ def list_projects(
         .limit(page_size)
     ).all()
 
-    stats_map = project_task_stats_map(db, [project.id for project in rows])
+    stats_map = project_task_stats_map(
+        db, [project.id for project in rows], workspace_id=workspace_id
+    )
     return ProjectListResponse(
         items=[serialize_project(project, stats_map) for project in rows],
         total=total,
@@ -153,7 +185,9 @@ def create_project(
     db: Session, current_user: User, payload: ProjectCreateRequest
 ) -> ProjectResponse:
     """Create a project and link validated workspace members."""
-    ensure_membership(db, payload.workspace_id, current_user.id)
+    ensure_workspace_capability(
+        db, payload.workspace_id, current_user.id, Capability.RESOURCE_CREATE
+    )
     member_ids = validate_workspace_user_ids(
         db, payload.workspace_id, payload.member_ids, label="Project members"
     )
@@ -173,8 +207,21 @@ def create_project(
     for user_id in member_ids:
         db.add(ProjectMember(project_id=project.id, user_id=user_id))
 
+    notify_users(
+        db,
+        workspace_id=payload.workspace_id,
+        user_ids=member_ids,
+        notification_type=NotificationType.PROJECT_MEMBER_ADDED,
+        title=f"Added to project: {payload.name}",
+        message=f"{current_user.full_name} added you to project \"{payload.name}\".",
+        related_entity_type="project",
+        related_entity_id=str(project.id),
+        exclude_user_ids=[current_user.id],
+        dedupe_key_prefix=f"project-member-added:{project.id}:created",
+    )
+
     db.commit()
-    loaded = _load_project_or_404(db, project.id)
+    loaded = _load_project_for_user_or_404(db, project.id, current_user)
     workspace = db.get(Workspace, loaded.workspace_id)
     workspace_name = workspace.name if workspace else "Workspace"
     due_label = format_date_label(loaded.due_date)
@@ -211,13 +258,15 @@ def get_project_detail(
     db: Session, project_id: UUID, current_user: User
 ) -> ProjectDetailResponse:
     """Fetch a single project with members and linked tasks."""
-    project = _load_project_or_404(db, project_id)
-    ensure_membership(db, project.workspace_id, current_user.id)
+    project = _load_project_for_user_or_404(db, project_id, current_user)
 
     tasks = db.scalars(
         select(Task)
         .options(*task_load_options())
-        .where(Task.project_id == project.id)
+        .where(
+            Task.project_id == project.id,
+            Task.workspace_id == project.workspace_id,
+        )
         .order_by(Task.due_date.is_(None), Task.due_date.asc(), Task.created_at.desc())
     ).all()
 
@@ -235,10 +284,16 @@ def update_project(
     db: Session, project_id: UUID, current_user: User, payload: ProjectUpdateRequest
 ) -> ProjectResponse:
     """Partially update a project, validating dates and member workspace membership."""
-    project = _load_project_or_404(db, project_id)
-    ensure_membership(db, project.workspace_id, current_user.id)
+    project = _load_project_for_user_or_404(
+        db, project_id, current_user, for_update=True
+    )
+    ensure_workspace_capability(
+        db, project.workspace_id, current_user.id, Capability.RESOURCE_EDIT
+    )
 
     fields = payload.model_fields_set
+    previous_updated = ensure_utc(project.updated_at)
+    state_key = previous_updated.isoformat() if previous_updated else "unknown"
     previous_status = project.status
     previous_name = project.name
     previous_description = project.description
@@ -289,10 +344,69 @@ def update_project(
         for user_id in member_ids:
             project.members.append(ProjectMember(project_id=project.id, user_id=user_id))
 
+    current_member_ids = {m.user_id for m in project.members}
+    added_notification_ids = sorted(
+        current_member_ids - previous_member_ids - {current_user.id}, key=str
+    )
+    if added_notification_ids:
+        notify_users(
+            db,
+            workspace_id=project.workspace_id,
+            user_ids=added_notification_ids,
+            notification_type=NotificationType.PROJECT_MEMBER_ADDED,
+            title=f"Added to project: {project.name}",
+            message=(
+                f"{current_user.full_name} added you to project "
+                f"\"{project.name}\"."
+            ),
+            related_entity_type="project",
+            related_entity_id=str(project.id),
+            exclude_user_ids=[current_user.id],
+            dedupe_key_prefix=f"project-member-added:{project.id}:{state_key}",
+        )
+
+    if previous_status != project.status:
+        project_recipients = list(current_member_ids)
+        if project.created_by_id is not None:
+            project_recipients.append(project.created_by_id)
+        if project.status == ProjectStatus.COMPLETED:
+            notify_users(
+                db,
+                workspace_id=project.workspace_id,
+                user_ids=project_recipients,
+                notification_type=NotificationType.PROJECT_COMPLETED,
+                title=f"Project completed: {project.name}",
+                message=(
+                    f"{current_user.full_name} completed project "
+                    f"\"{project.name}\"."
+                ),
+                related_entity_type="project",
+                related_entity_id=str(project.id),
+                exclude_user_ids=[current_user.id],
+                dedupe_key_prefix=f"project-completed:{project.id}:{state_key}",
+            )
+        else:
+            notify_users(
+                db,
+                workspace_id=project.workspace_id,
+                user_ids=project_recipients,
+                notification_type=NotificationType.PROJECT_STATUS_CHANGED,
+                title=f"Project status changed: {project.name}",
+                message=(
+                    f"{current_user.full_name} changed the status of "
+                    f"\"{project.name}\" from {previous_status.value} "
+                    f"to {project.status.value}."
+                ),
+                related_entity_type="project",
+                related_entity_id=str(project.id),
+                exclude_user_ids=[current_user.id],
+                dedupe_key_prefix=f"project-status-changed:{project.id}:{state_key}",
+            )
+
     db.add(project)
     db.commit()
 
-    refreshed = _load_project_or_404(db, project.id)
+    refreshed = _load_project_for_user_or_404(db, project.id, current_user)
     workspace = db.get(Workspace, refreshed.workspace_id)
     workspace_name = workspace.name if workspace else "Workspace"
     email_service = EmailService()
@@ -423,14 +537,20 @@ def update_project(
                 user_id=uid,
             )
 
-    stats_map = project_task_stats_map(db, [refreshed.id])
+    stats_map = project_task_stats_map(
+        db, [refreshed.id], workspace_id=refreshed.workspace_id
+    )
     return serialize_project(refreshed, stats_map)
 
 
 def delete_project(db: Session, project_id: UUID, current_user: User) -> None:
     """Delete a project while retaining and unlinking its linked tasks."""
-    project = _load_project_or_404(db, project_id)
-    ensure_membership(db, project.workspace_id, current_user.id)
+    project = _load_project_for_user_or_404(
+        db, project_id, current_user, for_update=True
+    )
+    ensure_workspace_capability(
+        db, project.workspace_id, current_user.id, Capability.RESOURCE_DELETE
+    )
 
     # Explicitly unlink tasks and notes so SQLite and PostgreSQL behave identically.
     db.execute(

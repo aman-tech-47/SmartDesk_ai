@@ -60,7 +60,9 @@ class WorkspaceInviteCreateRequest(BaseModel):
     """Payload to invite a user into a workspace."""
 
     email: EmailStr
-    role: Literal[WorkspaceRole.ADMIN, WorkspaceRole.MEMBER] = WorkspaceRole.MEMBER
+    role: Literal[
+        WorkspaceRole.ADMIN, WorkspaceRole.MEMBER, WorkspaceRole.VIEWER
+    ] = WorkspaceRole.MEMBER
 
     @field_validator("email")
     @classmethod
@@ -107,4 +109,12 @@ class WorkspaceInviteAcceptRequest(BaseModel):
 class WorkspaceMemberRoleUpdateRequest(BaseModel):
     """Payload to update a workspace member's role."""
 
-    role: Literal[WorkspaceRole.ADMIN, WorkspaceRole.MEMBER]
+    role: Literal[
+        WorkspaceRole.ADMIN, WorkspaceRole.MEMBER, WorkspaceRole.VIEWER
+    ]
+
+
+class WorkspaceOwnershipTransferRequest(BaseModel):
+    """Payload to transfer workspace ownership to another member."""
+
+    new_owner_id: UUID
