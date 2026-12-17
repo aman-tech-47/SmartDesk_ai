@@ -31,6 +31,7 @@ const WorkspaceContext = createContext<WorkspaceContextValue | undefined>(
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
+  const userId = user?.id ?? null;
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(() =>
     localStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY)
@@ -40,7 +41,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
 
   const reloadWorkspaces = useCallback(async () => {
-    if (!user) {
+    if (!userId) {
       setWorkspaces([]);
       setError(null);
       setLoadedUserId(null);
@@ -71,10 +72,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         err instanceof Error ? err.message : "Failed to load workspaces."
       );
     } finally {
-      setLoadedUserId(user.id);
+      setLoadedUserId(userId);
       setIsLoading(false);
     }
-  }, [user]);
+  }, [userId]);
 
   useEffect(() => {
     void reloadWorkspaces();
@@ -129,7 +130,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [workspaces, activeWorkspaceId]
   );
 
-  const effectiveLoading = isLoading || (user !== null && loadedUserId !== user.id);
+  const effectiveLoading = isLoading || (userId !== null && loadedUserId !== userId);
 
   const value = useMemo(
     () => ({

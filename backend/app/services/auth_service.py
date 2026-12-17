@@ -6,13 +6,17 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.rate_limit import email_rate_limiter
 from app.core.security import (
     create_access_token,
+    generate_action_token,
     generate_refresh_token,
+    hash_action_token,
     hash_password,
     hash_refresh_token,
     verify_password,
 )
+from app.models.auth_action_token import AuthActionToken, AuthTokenPurpose
 from app.models.refresh_session import RefreshSession
 from app.models.user import User
 from app.schemas.auth import (
@@ -21,6 +25,7 @@ from app.schemas.auth import (
     RegisterRequest,
     UserUpdateRequest,
 )
+from app.services.email import EmailService
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -90,10 +95,41 @@ def revoke_family_sessions(
     )
 
 
-def register_user(
-    db: Session, payload: RegisterRequest
-) -> tuple[User, str, str, datetime]:
-    """Create a user account and start a new device refresh session."""
+def _issue_action_token(
+    db: Session,
+    *,
+    user_id: UUID,
+    purpose: str,
+    expires_minutes: int,
+) -> str:
+    """Invalidate existing active tokens of this purpose and store a newly hashed token."""
+    now = datetime.now(UTC)
+    db.execute(
+        update(AuthActionToken)
+        .where(
+            AuthActionToken.user_id == user_id,
+            AuthActionToken.purpose == purpose,
+            AuthActionToken.used_at.is_(None),
+            AuthActionToken.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    raw_token = generate_action_token()
+    db.add(
+        AuthActionToken(
+            user_id=user_id,
+            purpose=purpose,
+            token_hash=hash_action_token(raw_token),
+            expires_at=now + timedelta(minutes=expires_minutes),
+            created_at=now,
+        )
+    )
+    return raw_token
+
+
+def register_user(db: Session, payload: RegisterRequest) -> User:
+    """Create an unverified user account and send a verification email without logging in."""
     existing = db.scalar(select(User).where(User.email == payload.email))
     if existing is not None:
         raise HTTPException(
@@ -101,20 +137,255 @@ def register_user(
             detail="An account with this email already exists.",
         )
 
+    settings = get_settings()
     user = User(
         full_name=payload.full_name,
         email=payload.email,
         password_hash=hash_password(payload.password),
+        is_email_verified=False,
     )
     db.add(user)
     db.flush()
 
-    raw_refresh, refresh_exp = _create_refresh_session(db, user.id)
+    raw_token = _issue_action_token(
+        db,
+        user_id=user.id,
+        purpose=AuthTokenPurpose.EMAIL_VERIFICATION.value,
+        expires_minutes=settings.EMAIL_VERIFICATION_EXPIRE_MINUTES,
+    )
     db.commit()
     db.refresh(user)
 
-    access_token = create_access_token(user.id)
-    return user, access_token, raw_refresh, refresh_exp
+    email_service = EmailService(settings=settings)
+    rendered = email_service.build_verification_email(
+        recipient_name=user.full_name,
+        raw_token=raw_token,
+    )
+    email_service.enqueue_email(db, recipient=user.email, rendered=rendered)
+    return user
+
+
+def _enforce_email_rate_limit(
+    *,
+    scope: str,
+    email: str,
+    client_ip: str | None,
+    detail: str,
+) -> None:
+    """Enforce per-IP and per-email sliding-window limits for public email endpoints."""
+    settings = get_settings()
+    if not settings.RATE_LIMIT_ENABLED:
+        return
+    limit = settings.EMAIL_RATE_LIMIT_MAX_REQUESTS
+    window = settings.EMAIL_RATE_LIMIT_WINDOW_SECONDS
+    ip_key = f"{scope}:ip:{client_ip or 'unknown'}"
+    email_key = f"{scope}:email:{email}"
+    if not email_rate_limiter.allow(ip_key, limit=limit, window_seconds=window) or not email_rate_limiter.allow(
+        email_key, limit=limit, window_seconds=window
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=detail,
+        )
+
+
+def _consume_action_token(
+    db: Session,
+    *,
+    raw_token: str,
+    purpose: str,
+    label: str,
+) -> tuple[User, datetime]:
+    """Validate, atomically consume, and invalidate siblings for a single-use token."""
+    cleaned_token = raw_token.strip()
+    if not cleaned_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid or expired {label} link.",
+        )
+
+    token_hash = hash_action_token(cleaned_token)
+    token_row = db.scalar(
+        select(AuthActionToken).where(
+            AuthActionToken.token_hash == token_hash,
+            AuthActionToken.purpose == purpose,
+        )
+    )
+    if token_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid or expired {label} link.",
+        )
+    if token_row.used_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"This {label} link has already been used.",
+        )
+    if token_row.invalidated_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"This {label} link is no longer valid. Please request a new one.",
+        )
+
+    now = datetime.now(UTC)
+    if _ensure_utc(token_row.expires_at) <= now:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"This {label} link has expired. Please request a new one.",
+        )
+
+    consume_res = db.execute(
+        update(AuthActionToken)
+        .where(
+            AuthActionToken.id == token_row.id,
+            AuthActionToken.used_at.is_(None),
+            AuthActionToken.invalidated_at.is_(None),
+            AuthActionToken.expires_at > now,
+        )
+        .values(used_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if consume_res.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"This {label} link is no longer valid.",
+        )
+
+    user = db.get(User, token_row.user_id)
+    if user is None or not user.is_active:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User account is inactive or no longer exists.",
+        )
+
+    db.execute(
+        update(AuthActionToken)
+        .where(
+            AuthActionToken.user_id == user.id,
+            AuthActionToken.purpose == purpose,
+            AuthActionToken.id != token_row.id,
+            AuthActionToken.used_at.is_(None),
+            AuthActionToken.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    return user, now
+
+
+def verify_email_token(db: Session, raw_token: str) -> User:
+    """Validate and consume a single-use verification token, verify the user, and send welcome mail."""
+    user, now = _consume_action_token(
+        db,
+        raw_token=raw_token,
+        purpose=AuthTokenPurpose.EMAIL_VERIFICATION.value,
+        label="verification",
+    )
+    was_unverified = not user.is_email_verified
+    user.is_email_verified = True
+    if user.email_verified_at is None:
+        user.email_verified_at = now
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    if was_unverified:
+        email_service = EmailService()
+        rendered = email_service.build_welcome_email(recipient_name=user.full_name)
+        email_service.enqueue_email(
+            db,
+            recipient=user.email,
+            rendered=rendered,
+            idempotency_key=f"welcome:{user.id}",
+        )
+
+    return user
+
+
+def resend_verification_email(
+    db: Session, email: str, *, client_ip: str | None = None
+) -> None:
+    """Rate-limit and issue a replacement verification token without leaking account existence."""
+    settings = get_settings()
+    normalized_email = email.strip().lower()
+    _enforce_email_rate_limit(
+        scope="verify-resend",
+        email=normalized_email,
+        client_ip=client_ip,
+        detail="Too many verification requests. Please wait a few minutes before trying again.",
+    )
+
+    user = db.scalar(select(User).where(User.email == normalized_email))
+    if user is None or not user.is_active or user.is_email_verified:
+        return
+
+    raw_token = _issue_action_token(
+        db,
+        user_id=user.id,
+        purpose=AuthTokenPurpose.EMAIL_VERIFICATION.value,
+        expires_minutes=settings.EMAIL_VERIFICATION_EXPIRE_MINUTES,
+    )
+    db.commit()
+
+    email_service = EmailService(settings=settings)
+    rendered = email_service.build_verification_email(
+        recipient_name=user.full_name,
+        raw_token=raw_token,
+    )
+    email_service.enqueue_email(db, recipient=user.email, rendered=rendered)
+
+
+def request_password_reset(
+    db: Session, email: str, *, client_ip: str | None = None
+) -> None:
+    """Rate-limit and send a single-use password reset link without leaking account existence."""
+    settings = get_settings()
+    normalized_email = email.strip().lower()
+    _enforce_email_rate_limit(
+        scope="password-reset",
+        email=normalized_email,
+        client_ip=client_ip,
+        detail="Too many password reset requests. Please wait a few minutes before trying again.",
+    )
+
+    user = db.scalar(select(User).where(User.email == normalized_email))
+    if user is None or not user.is_active:
+        return
+
+    raw_token = _issue_action_token(
+        db,
+        user_id=user.id,
+        purpose=AuthTokenPurpose.PASSWORD_RESET.value,
+        expires_minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES,
+    )
+    db.commit()
+
+    email_service = EmailService(settings=settings)
+    rendered = email_service.build_password_reset_email(
+        recipient_name=user.full_name,
+        raw_token=raw_token,
+    )
+    email_service.enqueue_email(db, recipient=user.email, rendered=rendered)
+
+
+def reset_password_with_token(db: Session, payload) -> None:
+    """Validate reset token, update password, revoke sessions, and notify by email."""
+    user, _ = _consume_action_token(
+        db,
+        raw_token=payload.token,
+        purpose=AuthTokenPurpose.PASSWORD_RESET.value,
+        label="password reset",
+    )
+    user.password_hash = hash_password(payload.new_password)
+    db.add(user)
+    revoke_all_user_sessions(db, user.id, reason="password_reset")
+    db.commit()
+
+    email_service = EmailService()
+    rendered = email_service.build_password_changed_email(recipient_name=user.full_name)
+    email_service.enqueue_email(db, recipient=user.email, rendered=rendered)
 
 
 def authenticate_user(
@@ -131,6 +402,11 @@ def authenticate_user(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account has been deactivated.",
+        )
+    if not user.is_email_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email verification required.",
         )
 
     raw_refresh, refresh_exp = _create_refresh_session(db, user.id)
@@ -167,6 +443,13 @@ def refresh_user_session(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account is inactive or no longer exists.",
+        )
+    if not user.is_email_verified:
+        revoke_all_user_sessions(db, session_row.user_id, reason="email_unverified")
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email verification required.",
         )
 
     now = datetime.now(UTC)
@@ -254,3 +537,7 @@ def change_user_password(
     db.add(user)
     revoke_all_user_sessions(db, user.id, reason="password_changed")
     db.commit()
+
+    email_service = EmailService()
+    rendered = email_service.build_password_changed_email(recipient_name=user.full_name)
+    email_service.enqueue_email(db, recipient=user.email, rendered=rendered)

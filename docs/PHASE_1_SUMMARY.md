@@ -81,6 +81,10 @@ This document lists everything implemented for **Phase 1 (Foundation)** of Smart
   * On `401` for non-auth paths, clears the token and notifies `AuthContext`.
 * `frontend/src/services/authApi.ts` & `workspaceApi.ts`: Register, login, logout, get/update me, workspace list/create/get/update/members.
 
+### Favicon
+
+* `frontend/public/favicon.svg`, `favicon-32x32.png`, `favicon.ico`, `apple-touch-icon.png`: browser tab icons based on the existing brand badge (blue `#2563eb` rounded square with a white **S**). `frontend/index.html` links them with a `?v=2` cache-busting query string. Vite copies `public/` into the production `dist/` build.
+
 ### State Providers & Routing
 
 * `frontend/src/app/AuthContext.tsx`:
@@ -120,7 +124,7 @@ Authenticated routes:
 * `LoginPage.tsx`: Sign-in, redirect to saved `from` or `/app/dashboard`. **Forgot Password?** toggles an inline “coming soon” notice (not a dead link).
 * `WorkspaceOnboardingPage.tsx`: First workspace create. Default name `{FirstName}'s Workspace`. Sign Out always available; **Continue to Dashboard** if the user already has a workspace. App Shell also redirects here when the signed-in user has **zero** workspaces.
 * `AppShell.tsx`:
-  * **Collapsible left sidebar** (icon-only when collapsed) and **mobile drawer** (backdrop + hamburger below 860px).
+  * **Collapsible left sidebar** (icon-only when collapsed) and **mobile drawer** (backdrop + hamburger below 860px). The collapse/expand toggle uses the `sidebar-toggle` style: a fixed 32×32 button anchored to the right side of the sidebar header in both states. When collapsed, the brand mark is hidden so the toggle stays fully visible inside the 72px sidebar.
   * Nav: Dashboard, My Tasks, Projects, Events, Calendar, Notes, Team, Reports, Settings.
   * **Workspace selector**: switch workspace or open **Create Workspace** modal (dirty-state confirm on close/cancel).
   * **Global search**: submit shows a dismissible “search comes later” banner; search input is hidden on small screens.

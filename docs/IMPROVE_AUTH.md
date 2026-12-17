@@ -136,6 +136,7 @@ Alembic migration:
   * **Startup**: Always attempt silent `authApi.refresh()` on mount (`isLoading = true` until resolved). If valid cookie exists, store access token in memory, set `user`, and schedule proactive refresh; if `401` (no/expired cookie), clear token and set `user = null`.
   * **Proactive refresh timer**: Decode the JWT `exp` payload (base64url) to schedule `authApi.refresh()` **~60 seconds before expiration** (minimum 10s delay fallback for short test tokens). Reschedule automatically on every login, register, and refresh; clear timer on unmount or logout.
   * **Password change**: Expose/handle post-password-change sign-out cleanly if cookie is cleared on password change (or refresh state cleanly).
+  * **Silent refresh**: A routine background refresh must not change the `user` object reference. Keep the previous `user` object when the refreshed `user.id` is the same. Consumers (`WorkspaceContext`, `AppShell`) must depend on the stable `user.id`, not the `user` object. A routine refresh must not trigger a workspace reload, must not set the loading state, and must not unmount the current page, open modals, or unsaved form data.
 
 ### 3.4 Cross-Site Deployment Note (Vercel ↔ Render)
 * Because `*.vercel.app` and `*.onrender.com` are cross-site, Render production requires `APP_ENV=production` (so `Secure=True; SameSite=None` cookies are sent) and `CORS_ORIGINS` containing the exact Vercel origin(s).

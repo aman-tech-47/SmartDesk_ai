@@ -179,14 +179,14 @@ export function EventDetailsPage() {
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div className="page-header-actions">
           <button
             type="button"
             className="btn btn-primary"
             onClick={() => setAddTaskOpen(true)}
             disabled={saving}
           >
-            <Plus size={16} />
+            <Plus size={16} aria-hidden="true" />
             <span>Add Preparation Task</span>
           </button>
           <button
@@ -195,14 +195,14 @@ export function EventDetailsPage() {
             onClick={() => setAddNoteOpen(true)}
             disabled={saving}
           >
-            <FileText size={15} />
+            <FileText size={15} aria-hidden="true" />
             <span>Add Note</span>
           </button>
           <Link
             to={`/app/calendar?date=${event.starts_at.slice(0, 10)}`}
             className="btn btn-secondary"
           >
-            <Calendar size={15} />
+            <Calendar size={15} aria-hidden="true" />
             <span>Open Calendar</span>
           </Link>
           <button
@@ -211,7 +211,7 @@ export function EventDetailsPage() {
             onClick={() => setEditEventOpen(true)}
             disabled={saving}
           >
-            <Pencil size={15} />
+            <Pencil size={15} aria-hidden="true" />
             <span>Edit Event</span>
           </button>
           <button
@@ -220,7 +220,7 @@ export function EventDetailsPage() {
             onClick={() => void handleDelete()}
             disabled={saving}
           >
-            <Trash2 size={15} />
+            <Trash2 size={15} aria-hidden="true" />
             <span>Delete Event</span>
           </button>
         </div>
@@ -264,7 +264,7 @@ export function EventDetailsPage() {
                 className="btn btn-secondary btn-sm"
                 onClick={() => setAddTaskOpen(true)}
               >
-                <Plus size={14} /> Add Task
+                <Plus size={14} aria-hidden="true" /> Add Task
               </button>
             </div>
 

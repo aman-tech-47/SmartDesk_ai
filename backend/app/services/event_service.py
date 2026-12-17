@@ -10,6 +10,7 @@ from app.models.event import Event, EventParticipant
 from app.models.note import Note
 from app.models.task import Task, TaskStatus
 from app.models.user import User
+from app.models.workspace import Workspace
 from app.schemas.event import (
     EventCreateRequest,
     EventDetailResponse,
@@ -18,6 +19,8 @@ from app.schemas.event import (
     EventTimeFilter,
     EventUpdateRequest,
 )
+from app.services.email import EmailService
+from app.services.email.formatting import format_event_schedule
 from app.services.task_service import (
     ensure_membership,
     ensure_utc,
@@ -193,6 +196,38 @@ def create_event(
 
     db.commit()
     loaded = _load_event_or_404(db, event.id)
+    workspace = db.get(Workspace, loaded.workspace_id)
+    workspace_name = workspace.name if workspace else "Workspace"
+    date_label, time_label = format_event_schedule(
+        loaded.starts_at, loaded.ends_at, loaded.timezone
+    )
+    email_service = EmailService()
+
+    for participant in loaded.participants:
+        participant_user = participant.user
+        if (
+            participant_user is not None
+            and participant_user.is_active
+            and participant_user.id != current_user.id
+        ):
+            invite_mail = email_service.build_event_invitation_email(
+                recipient_name=participant_user.full_name,
+                event_id=str(loaded.id),
+                event_title=loaded.title,
+                event_date=date_label,
+                event_time=time_label,
+                location_or_url=loaded.location_or_url,
+                organizer_name=current_user.full_name,
+                workspace_name=workspace_name,
+            )
+            email_service.enqueue_email(
+                db,
+                recipient=participant_user.email,
+                rendered=invite_mail,
+                category="calendar",
+                user_id=participant_user.id,
+            )
+
     return serialize_event(loaded, {})
 
 
@@ -228,6 +263,13 @@ def update_event(
     ensure_membership(db, event.workspace_id, current_user.id)
 
     fields = payload.model_fields_set
+    previous_title = event.title
+    previous_description = event.description
+    previous_timezone = event.timezone
+    previous_location = event.location_or_url
+    previous_starts = ensure_utc(event.starts_at)
+    previous_ends = ensure_utc(event.ends_at)
+    previous_participant_ids = {p.user_id for p in event.participants}
 
     if "title" in fields:
         if payload.title is None:
@@ -292,6 +334,84 @@ def update_event(
     db.commit()
 
     refreshed = _load_event_or_404(db, event.id)
+    workspace = db.get(Workspace, refreshed.workspace_id)
+    workspace_name = workspace.name if workspace else "Workspace"
+    date_label, time_label = format_event_schedule(
+        refreshed.starts_at, refreshed.ends_at, refreshed.timezone
+    )
+    email_service = EmailService()
+
+    added_participant_ids: set[UUID] = set()
+    for participant in refreshed.participants:
+        participant_user = participant.user
+        if (
+            participant_user is not None
+            and participant_user.is_active
+            and participant_user.id not in previous_participant_ids
+            and participant_user.id != current_user.id
+        ):
+            added_participant_ids.add(participant_user.id)
+            invite_mail = email_service.build_event_invitation_email(
+                recipient_name=participant_user.full_name,
+                event_id=str(refreshed.id),
+                event_title=refreshed.title,
+                event_date=date_label,
+                event_time=time_label,
+                location_or_url=refreshed.location_or_url,
+                organizer_name=current_user.full_name,
+                workspace_name=workspace_name,
+            )
+            email_service.enqueue_email(
+                db,
+                recipient=participant_user.email,
+                rendered=invite_mail,
+                category="calendar",
+                user_id=participant_user.id,
+            )
+
+    details_changed = any(
+        [
+            refreshed.title != previous_title,
+            refreshed.description != previous_description,
+            refreshed.timezone != previous_timezone,
+            refreshed.location_or_url != previous_location,
+            ensure_utc(refreshed.starts_at) != previous_starts,
+            ensure_utc(refreshed.ends_at) != previous_ends,
+        ]
+    )
+    if details_changed:
+        update_recipients: dict[UUID, User] = {}
+        excluded = {current_user.id} | added_participant_ids
+        if (
+            refreshed.created_by is not None
+            and refreshed.created_by.is_active
+            and refreshed.created_by.id not in excluded
+        ):
+            update_recipients[refreshed.created_by.id] = refreshed.created_by
+        for participant in refreshed.participants:
+            p_user = participant.user
+            if p_user is not None and p_user.is_active and p_user.id not in excluded:
+                update_recipients[p_user.id] = p_user
+
+        for uid, recipient_user in update_recipients.items():
+            upd_mail = email_service.build_event_updated_email(
+                recipient_name=recipient_user.full_name,
+                event_id=str(refreshed.id),
+                event_title=refreshed.title,
+                event_date=date_label,
+                event_time=time_label,
+                location_or_url=refreshed.location_or_url,
+                updated_by_name=current_user.full_name,
+                workspace_name=workspace_name,
+            )
+            email_service.enqueue_email(
+                db,
+                recipient=recipient_user.email,
+                rendered=upd_mail,
+                category="calendar",
+                user_id=uid,
+            )
+
     stats_map = event_task_stats_map(db, [refreshed.id])
     return serialize_event(refreshed, stats_map)
 
@@ -300,6 +420,28 @@ def delete_event(db: Session, event_id: UUID, current_user: User) -> None:
     """Delete an event while retaining and unlinking its preparation tasks."""
     event = _load_event_or_404(db, event_id)
     ensure_membership(db, event.workspace_id, current_user.id)
+
+    workspace = db.get(Workspace, event.workspace_id)
+    workspace_name = workspace.name if workspace else "Workspace"
+    captured_event_id = event.id
+    captured_title = event.title
+    date_label, time_label = format_event_schedule(
+        event.starts_at, event.ends_at, event.timezone
+    )
+    recipients: dict[UUID, tuple[str, str]] = {}
+    if (
+        event.created_by is not None
+        and event.created_by.is_active
+        and event.created_by.id != current_user.id
+    ):
+        recipients[event.created_by.id] = (
+            event.created_by.email,
+            event.created_by.full_name,
+        )
+    for participant in event.participants:
+        p_user = participant.user
+        if p_user is not None and p_user.is_active and p_user.id != current_user.id:
+            recipients[p_user.id] = (p_user.email, p_user.full_name)
 
     # Explicitly unlink tasks and notes so SQLite and PostgreSQL behave identically.
     db.execute(
@@ -310,3 +452,22 @@ def delete_event(db: Session, event_id: UUID, current_user: User) -> None:
     )
     db.delete(event)
     db.commit()
+
+    email_service = EmailService()
+    for uid, (recipient_email, recipient_name) in recipients.items():
+        cancel_mail = email_service.build_event_cancelled_email(
+            recipient_name=recipient_name,
+            event_title=captured_title,
+            event_date=date_label,
+            event_time=time_label,
+            cancelled_by_name=current_user.full_name,
+            workspace_name=workspace_name,
+        )
+        email_service.enqueue_email(
+            db,
+            recipient=recipient_email,
+            rendered=cancel_mail,
+            category="calendar",
+            user_id=uid,
+            idempotency_key=f"event-cancelled:{captured_event_id}:{uid}",
+        )

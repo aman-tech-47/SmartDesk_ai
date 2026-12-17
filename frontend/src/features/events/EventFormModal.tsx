@@ -218,7 +218,7 @@ export function EventFormModal({
       <form onSubmit={handleSubmit} noValidate>
         <div className="form-group">
           <label htmlFor="event-title-input" className="form-label">
-            Event Title <span style={{ color: "var(--danger)" }}>*</span>
+            Event Title <span className="text-danger">*</span>
           </label>
           <input
             id="event-title-input"
@@ -251,7 +251,7 @@ export function EventFormModal({
           <div className="form-group">
             <label htmlFor="event-starts-input" className="form-label">
               Start Date &amp; Time{" "}
-              <span style={{ color: "var(--danger)" }}>*</span>
+              <span className="text-danger">*</span>
             </label>
             <input
               id="event-starts-input"
@@ -266,7 +266,7 @@ export function EventFormModal({
           <div className="form-group">
             <label htmlFor="event-ends-input" className="form-label">
               End Date &amp; Time{" "}
-              <span style={{ color: "var(--danger)" }}>*</span>
+              <span className="text-danger">*</span>
             </label>
             <input
               id="event-ends-input"
@@ -339,7 +339,7 @@ export function EventFormModal({
           )}
         </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+        <div className="modal-actions">
           <button
             type="button"
             className="btn btn-secondary"

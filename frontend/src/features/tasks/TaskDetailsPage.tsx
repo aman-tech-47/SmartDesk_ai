@@ -159,7 +159,7 @@ export function TaskDetailsPage() {
     <div>
       <nav className="breadcrumb" aria-label="Breadcrumb">
         <Link to="/app/tasks" className="text-link breadcrumb-link">
-          <ArrowLeft size={15} />
+          <ArrowLeft size={15} aria-hidden="true" />
           <span>My Tasks</span>
         </Link>
         <span aria-hidden="true">/</span>
@@ -178,7 +178,7 @@ export function TaskDetailsPage() {
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div className="page-header-actions">
           {task.status !== "completed" && (
             <button
               type="button"
@@ -186,7 +186,7 @@ export function TaskDetailsPage() {
               onClick={() => void handleStatusChange("completed")}
               disabled={saving}
             >
-              <CheckCircle2 size={16} />
+              <CheckCircle2 size={16} aria-hidden="true" />
               <span>Mark Complete</span>
             </button>
           )}
@@ -196,7 +196,7 @@ export function TaskDetailsPage() {
             onClick={() => setEditOpen(true)}
             disabled={saving}
           >
-            <Pencil size={15} />
+            <Pencil size={15} aria-hidden="true" />
             <span>Edit Task</span>
           </button>
           <button
@@ -205,7 +205,7 @@ export function TaskDetailsPage() {
             onClick={() => void handleDelete()}
             disabled={saving}
           >
-            <Trash2 size={15} />
+            <Trash2 size={15} aria-hidden="true" />
             <span>Delete Task</span>
           </button>
         </div>
@@ -228,16 +228,26 @@ export function TaskDetailsPage() {
 
       <div className="task-detail-grid">
         <div className="card">
-          <h2 className="section-heading">Description</h2>
+          <div className="section-header-row">
+            <h2 className="section-heading" style={{ margin: 0 }}>
+              Description
+            </h2>
+          </div>
           {task.description ? (
             <p className="task-description-text">{task.description}</p>
           ) : (
-            <p className="text-muted-sm">No description provided.</p>
+            <p className="text-muted-sm" style={{ margin: 0 }}>
+              No description provided.
+            </p>
           )}
         </div>
 
         <div className="card">
-          <h2 className="section-heading">Details</h2>
+          <div className="section-header-row">
+            <h2 className="section-heading" style={{ margin: 0 }}>
+              Details
+            </h2>
+          </div>
           <div className="form-group">
             <label htmlFor="detail-status-select" className="form-label">
               Change Status

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { ZunoLogo } from "../../components/branding/ZunoLogo";
 import { ApiError } from "../../services/apiClient";
 import { workspaceApi } from "../../services/workspaceApi";
 
@@ -79,8 +80,7 @@ export function WorkspaceOnboardingPage() {
       <div className="auth-card">
         <div className="auth-header">
           <div className="brand-mark">
-            <span className="brand-badge">S</span>
-            <span>SmartDesk</span>
+            <ZunoLogo size={28} />
           </div>
           <h1>Set up your workspace</h1>
           <p>
