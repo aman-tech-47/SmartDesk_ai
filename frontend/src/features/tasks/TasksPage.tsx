@@ -1,4 +1,5 @@
 import {
+  CalendarClock,
   CheckSquare,
   Pencil,
   Plus,
@@ -274,14 +275,21 @@ export function TasksPage() {
             <strong>{activeWorkspace?.name}</strong>.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={openCreateModal}
-        >
-          <Plus size={16} />
-          <span>New Task</span>
-        </button>
+        <div className="page-header-actions">
+          {tasksData && (
+            <span className="text-muted-sm">
+              {tasksData.total} task{tasksData.total === 1 ? "" : "s"}
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={openCreateModal}
+          >
+            <Plus size={16} aria-hidden="true" />
+            <span>New Task</span>
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -302,7 +310,7 @@ export function TasksPage() {
       <div className="card filters-card">
         <div className="filters-grid">
           <div className="filter-search-wrap">
-            <Search size={15} className="search-icon" />
+            <Search size={15} className="search-icon" aria-hidden="true" />
             <input
               type="search"
               className="form-input filter-search-input"
@@ -316,112 +324,114 @@ export function TasksPage() {
             />
           </div>
 
-          <select
-            className="form-input"
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value as TaskStatus | "");
-              setPage(1);
-            }}
-          >
-            <option value="">All statuses</option>
-            {TASK_STATUS_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          <div className="filter-selects">
+            <select
+              className="form-input"
+              aria-label="Filter by status"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value as TaskStatus | "");
+                setPage(1);
+              }}
+            >
+              <option value="">All statuses</option>
+              {TASK_STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
 
-          <select
-            className="form-input"
-            aria-label="Filter by priority"
-            value={priorityFilter}
-            onChange={(e) => {
-              setPriorityFilter(e.target.value as TaskPriority | "");
-              setPage(1);
-            }}
-          >
-            <option value="">All priorities</option>
-            {TASK_PRIORITY_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            <select
+              className="form-input"
+              aria-label="Filter by priority"
+              value={priorityFilter}
+              onChange={(e) => {
+                setPriorityFilter(e.target.value as TaskPriority | "");
+                setPage(1);
+              }}
+            >
+              <option value="">All priorities</option>
+              {TASK_PRIORITY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
 
-          <select
-            className="form-input"
-            aria-label="Filter by assignee"
-            value={assigneeFilter}
-            onChange={(e) => {
-              setAssigneeFilter(e.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">All assignees</option>
-            <option value="me">Assigned to me</option>
-            {members.map((member) => (
-              <option key={member.user_id} value={member.user_id}>
-                {member.full_name}
-              </option>
-            ))}
-          </select>
+            <select
+              className="form-input"
+              aria-label="Filter by assignee"
+              value={assigneeFilter}
+              onChange={(e) => {
+                setAssigneeFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All assignees</option>
+              <option value="me">Assigned to me</option>
+              {members.map((member) => (
+                <option key={member.user_id} value={member.user_id}>
+                  {member.full_name}
+                </option>
+              ))}
+            </select>
 
-          <select
-            className="form-input"
-            aria-label="Filter by due date"
-            value={dueFilter}
-            onChange={(e) => {
-              setDueFilter(e.target.value as TaskDueFilter | "");
-              setPage(1);
-            }}
-          >
-            <option value="">All due dates</option>
-            <option value="overdue">Overdue</option>
-            <option value="today">Due today</option>
-            <option value="upcoming">Upcoming</option>
-            <option value="no_due_date">No due date</option>
-          </select>
+            <select
+              className="form-input"
+              aria-label="Filter by due date"
+              value={dueFilter}
+              onChange={(e) => {
+                setDueFilter(e.target.value as TaskDueFilter | "");
+                setPage(1);
+              }}
+            >
+              <option value="">All due dates</option>
+              <option value="overdue">Overdue</option>
+              <option value="today">Due today</option>
+              <option value="upcoming">Upcoming</option>
+              <option value="no_due_date">No due date</option>
+            </select>
 
-          <select
-            className="form-input"
-            aria-label="Filter by project"
-            value={projectFilter}
-            onChange={(e) => {
-              setProjectFilter(e.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">All projects</option>
-            {projects.map((proj) => (
-              <option key={proj.id} value={proj.id}>
-                {proj.name}
-              </option>
-            ))}
-          </select>
+            <select
+              className="form-input"
+              aria-label="Filter by project"
+              value={projectFilter}
+              onChange={(e) => {
+                setProjectFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All projects</option>
+              {projects.map((proj) => (
+                <option key={proj.id} value={proj.id}>
+                  {proj.name}
+                </option>
+              ))}
+            </select>
 
-          <select
-            className="form-input"
-            aria-label="Filter by event"
-            value={eventFilter}
-            onChange={(e) => {
-              setEventFilter(e.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">All events</option>
-            {events.map((ev) => (
-              <option key={ev.id} value={ev.id}>
-                {ev.title}
-              </option>
-            ))}
-          </select>
+            <select
+              className="form-input"
+              aria-label="Filter by event"
+              value={eventFilter}
+              onChange={(e) => {
+                setEventFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All events</option>
+              {events.map((ev) => (
+                <option key={ev.id} value={ev.id}>
+                  {ev.title}
+                </option>
+              ))}
+            </select>
+          </div>
 
           {hasActiveFilters && (
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-secondary btn-sm filter-clear"
               onClick={handleClearFilters}
             >
               Clear Filters
@@ -466,11 +476,16 @@ export function TasksPage() {
         )
       ) : (
         <div className="card">
-          <div className="table-wrapper">
+          <div
+            className="table-wrapper"
+            tabIndex={0}
+            role="region"
+            aria-label="Tasks table"
+          >
             <table className="data-table">
               <thead>
                 <tr>
-                  <th style={{ width: 40 }}>Done</th>
+                  <th style={{ width: 44 }}>Done</th>
                   <th>Title</th>
                   <th>Status</th>
                   <th>Priority</th>
@@ -497,44 +512,43 @@ export function TasksPage() {
                         />
                       </td>
                       <td>
-                        <div>
-                          <Link
-                            to={`/app/tasks/${task.id}`}
-                            className={`task-title-link ${
-                              isCompleted ? "task-completed" : ""
-                            }`}
-                          >
-                            {task.title}
-                          </Link>
-                          {task.is_overdue && (
-                            <span
-                              className="badge badge-overdue"
-                              style={{ marginLeft: 8 }}
+                        <div className="task-title-cell">
+                          <div className="task-title-row">
+                            <Link
+                              to={`/app/tasks/${task.id}`}
+                              className={`task-title-link ${
+                                isCompleted ? "task-completed" : ""
+                              }`}
                             >
-                              Overdue
-                            </span>
-                          )}
-                        </div>
-                        {(task.project || task.event) && (
-                          <div className="task-links-row">
-                            {task.project && (
-                              <Link
-                                to={`/app/projects/${task.project.id}`}
-                                className="context-chip"
-                              >
-                                Project: {task.project.name}
-                              </Link>
-                            )}
-                            {task.event && (
-                              <Link
-                                to={`/app/events/${task.event.id}`}
-                                className="context-chip"
-                              >
-                                Event: {task.event.title}
-                              </Link>
+                              {task.title}
+                            </Link>
+                            {task.is_overdue && (
+                              <span className="badge badge-overdue">
+                                Overdue
+                              </span>
                             )}
                           </div>
-                        )}
+                          {(task.project || task.event) && (
+                            <div className="task-meta-row">
+                              {task.project && (
+                                <Link
+                                  to={`/app/projects/${task.project.id}`}
+                                  className="context-chip"
+                                >
+                                  Project: {task.project.name}
+                                </Link>
+                              )}
+                              {task.event && (
+                                <Link
+                                  to={`/app/events/${task.event.id}`}
+                                  className="context-chip"
+                                >
+                                  Event: {task.event.title}
+                                </Link>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </td>
                       <td>
                         <TaskStatusBadge status={task.status} />
@@ -544,16 +558,25 @@ export function TasksPage() {
                       </td>
                       <td>
                         <span
-                          className={
-                            task.is_overdue ? "text-danger" : "text-muted-sm"
-                          }
+                          className={`due-cell ${
+                            task.is_overdue ? "overdue" : ""
+                          }`}
                         >
+                          <CalendarClock size={13} aria-hidden="true" />
                           {formatDueDate(task.due_date)}
                         </span>
                       </td>
                       <td>
                         {task.assignee ? (
-                          task.assignee.full_name
+                          <span className="assignee-cell">
+                            <span className="avatar-initial" aria-hidden="true">
+                              {task.assignee.full_name
+                                .trim()
+                                .charAt(0)
+                                .toUpperCase()}
+                            </span>
+                            <span>{task.assignee.full_name}</span>
+                          </span>
                         ) : (
                           <span className="text-muted-sm">Unassigned</span>
                         )}
@@ -562,18 +585,20 @@ export function TasksPage() {
                         <div className="row-actions">
                           <button
                             type="button"
-                            className="btn btn-ghost btn-sm"
+                            className="btn btn-ghost btn-sm row-action-btn"
                             onClick={() => openEditModal(task)}
                             aria-label={`Edit ${task.title}`}
+                            title="Edit task"
                             disabled={isBusy}
                           >
                             <Pencil size={15} />
                           </button>
                           <button
                             type="button"
-                            className="btn btn-ghost btn-sm text-danger"
+                            className="btn btn-ghost btn-sm text-danger row-action-btn"
                             onClick={() => void handleDeleteTask(task)}
                             aria-label={`Delete ${task.title}`}
+                            title="Delete task"
                             disabled={isBusy}
                           >
                             <Trash2 size={15} />

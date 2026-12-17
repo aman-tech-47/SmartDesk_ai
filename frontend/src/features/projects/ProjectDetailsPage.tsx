@@ -186,14 +186,14 @@ export function ProjectDetailsPage() {
           </div>
         </div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div className="page-header-actions">
           <button
             type="button"
             className="btn btn-primary"
             onClick={() => setAddTaskOpen(true)}
             disabled={saving}
           >
-            <Plus size={16} />
+            <Plus size={16} aria-hidden="true" />
             <span>Add Task</span>
           </button>
           <button
@@ -202,7 +202,7 @@ export function ProjectDetailsPage() {
             onClick={() => setEditProjectOpen(true)}
             disabled={saving}
           >
-            <Pencil size={15} />
+            <Pencil size={15} aria-hidden="true" />
             <span>Edit Project</span>
           </button>
           {project.status !== "archived" && (
@@ -212,7 +212,7 @@ export function ProjectDetailsPage() {
               onClick={() => void handleArchive()}
               disabled={saving}
             >
-              <Archive size={15} />
+              <Archive size={15} aria-hidden="true" />
               <span>Archive</span>
             </button>
           )}
@@ -222,7 +222,7 @@ export function ProjectDetailsPage() {
             onClick={() => void handleDelete()}
             disabled={saving}
           >
-            <Trash2 size={15} />
+            <Trash2 size={15} aria-hidden="true" />
             <span>Delete Project</span>
           </button>
         </div>
@@ -266,7 +266,7 @@ export function ProjectDetailsPage() {
                 className="btn btn-secondary btn-sm"
                 onClick={() => setAddTaskOpen(true)}
               >
-                <Plus size={14} /> Add Task
+                <Plus size={14} aria-hidden="true" /> Add Task
               </button>
             </div>
 
@@ -326,8 +326,7 @@ export function ProjectDetailsPage() {
                             >
                               <TaskPriorityBadge priority={task.priority} />
                               <select
-                                className="form-input"
-                                style={{ width: "auto", padding: "5px 8px" }}
+                                className="form-input compact-select"
                                 aria-label={`Status for ${task.title}`}
                                 value={task.status}
                                 disabled={saving}
@@ -380,6 +379,9 @@ export function ProjectDetailsPage() {
                   <ul className="member-pill-list">
                     {project.members.map((member) => (
                       <li key={member.user_id} className="member-pill">
+                        <span className="avatar-initial" aria-hidden="true">
+                          {member.full_name.trim().charAt(0).toUpperCase()}
+                        </span>
                         {member.full_name}
                       </li>
                     ))}

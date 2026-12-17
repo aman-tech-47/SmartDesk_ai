@@ -145,17 +145,24 @@ export function EventsPage() {
             <strong>{activeWorkspace?.name}</strong>.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            setEditingEvent(null);
-            setModalOpen(true);
-          }}
-        >
-          <Plus size={16} />
-          <span>New Event</span>
-        </button>
+        <div className="page-header-actions">
+          {data && (
+            <span className="text-muted-sm">
+              {data.total} event{data.total === 1 ? "" : "s"}
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setEditingEvent(null);
+              setModalOpen(true);
+            }}
+          >
+            <Plus size={16} aria-hidden="true" />
+            <span>New Event</span>
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -178,7 +185,7 @@ export function EventsPage() {
       <div className="card filters-card">
         <div className="filters-grid">
           <div className="filter-search-wrap">
-            <Search size={15} className="search-icon" />
+            <Search size={15} className="search-icon" aria-hidden="true" />
             <input
               type="search"
               className="form-input filter-search-input"
@@ -192,48 +199,48 @@ export function EventsPage() {
             />
           </div>
 
-          <select
-            className="form-input"
-            aria-label="Filter events by time"
-            value={timeFilter}
-            onChange={(e) => {
-              setTimeFilter(e.target.value as EventTimeFilter);
-              setPage(1);
-            }}
-          >
-            <option value="all">All events</option>
-            <option value="upcoming">Upcoming</option>
-            <option value="past">Past</option>
-          </select>
+          <div className="filter-selects">
+            <select
+              className="form-input"
+              aria-label="Filter events by time"
+              value={timeFilter}
+              onChange={(e) => {
+                setTimeFilter(e.target.value as EventTimeFilter);
+                setPage(1);
+              }}
+            >
+              <option value="all">All events</option>
+              <option value="upcoming">Upcoming</option>
+              <option value="past">Past</option>
+            </select>
 
-          <input
-            type="date"
-            className="form-input"
-            style={{ width: "auto" }}
-            aria-label="From date"
-            value={fromDate}
-            onChange={(e) => {
-              setFromDate(e.target.value);
-              setPage(1);
-            }}
-          />
+            <input
+              type="date"
+              className="form-input"
+              aria-label="From date"
+              value={fromDate}
+              onChange={(e) => {
+                setFromDate(e.target.value);
+                setPage(1);
+              }}
+            />
 
-          <input
-            type="date"
-            className="form-input"
-            style={{ width: "auto" }}
-            aria-label="To date"
-            value={toDate}
-            onChange={(e) => {
-              setToDate(e.target.value);
-              setPage(1);
-            }}
-          />
+            <input
+              type="date"
+              className="form-input"
+              aria-label="To date"
+              value={toDate}
+              onChange={(e) => {
+                setToDate(e.target.value);
+                setPage(1);
+              }}
+            />
+          </div>
 
           {hasFilters && (
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-secondary btn-sm filter-clear"
               onClick={clearFilters}
             >
               Clear Filters
@@ -287,12 +294,17 @@ export function EventsPage() {
               return (
                 <article key={ev.id} className="card entity-card">
                   <div className="entity-card-top">
-                    <Link
-                      to={`/app/events/${ev.id}`}
-                      className="entity-card-title"
-                    >
-                      {ev.title}
-                    </Link>
+                    <div className="section-title-wrap">
+                      <span className="entity-icon" aria-hidden="true">
+                        <Sparkles size={16} />
+                      </span>
+                      <Link
+                        to={`/app/events/${ev.id}`}
+                        className="entity-card-title"
+                      >
+                        {ev.title}
+                      </Link>
+                    </div>
                     <span
                       className={`badge ${
                         ev.is_past
@@ -349,8 +361,9 @@ export function EventsPage() {
                     <div style={{ display: "flex", gap: 4 }}>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm"
+                        className="btn btn-ghost btn-sm row-action-btn"
                         aria-label={`Edit ${ev.title}`}
+                        title="Edit event"
                         onClick={() => {
                           setEditingEvent(ev);
                           setModalOpen(true);
@@ -361,8 +374,9 @@ export function EventsPage() {
                       </button>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm text-danger"
+                        className="btn btn-ghost btn-sm text-danger row-action-btn"
                         aria-label={`Delete ${ev.title}`}
+                        title="Delete event"
                         onClick={() => void handleDelete(ev)}
                         disabled={isBusy}
                       >

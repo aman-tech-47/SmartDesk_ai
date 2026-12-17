@@ -169,7 +169,7 @@ export function ProjectFormModal({
       <form onSubmit={handleSubmit} noValidate>
         <div className="form-group">
           <label htmlFor="project-name-input" className="form-label">
-            Project Name <span style={{ color: "var(--danger)" }}>*</span>
+            Project Name <span className="text-danger">*</span>
           </label>
           <input
             id="project-name-input"
@@ -269,7 +269,7 @@ export function ProjectFormModal({
           )}
         </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+        <div className="modal-actions">
           <button
             type="button"
             className="btn btn-secondary"

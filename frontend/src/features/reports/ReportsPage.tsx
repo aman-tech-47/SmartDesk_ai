@@ -130,66 +130,68 @@ export function ReportsPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          className="btn btn-secondary"
-          disabled={!activeWorkspace || exporting}
-          onClick={() => void handleExportCsv()}
-        >
-          <Download size={16} />
-          <span>{exporting ? "Exporting..." : "Export CSV"}</span>
-        </button>
+        <div className="page-header-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!activeWorkspace || exporting}
+            onClick={() => void handleExportCsv()}
+          >
+            <Download size={16} aria-hidden="true" />
+            <span>{exporting ? "Exporting..." : "Export CSV"}</span>
+          </button>
+        </div>
       </div>
 
       <div className="card filters-card">
         <div className="filters-grid">
-          <select
-            className="form-input"
-            aria-label="Date range preset"
-            defaultValue=""
-            onChange={(e) => applyPreset(e.target.value)}
-          >
-            <option value="">Custom / All time</option>
-            <option value="7d">Last 7 days</option>
-            <option value="30d">Last 30 days</option>
-          </select>
+          <div className="filter-selects filter-selects--reports">
+            <select
+              className="form-input"
+              aria-label="Date range preset"
+              defaultValue=""
+              onChange={(e) => applyPreset(e.target.value)}
+            >
+              <option value="">Custom / All time</option>
+              <option value="7d">Last 7 days</option>
+              <option value="30d">Last 30 days</option>
+            </select>
 
-          <input
-            type="date"
-            className="form-input"
-            style={{ width: "auto" }}
-            aria-label="Report from date"
-            value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
-          />
+            <input
+              type="date"
+              className="form-input"
+              aria-label="Report from date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+            />
 
-          <input
-            type="date"
-            className="form-input"
-            style={{ width: "auto" }}
-            aria-label="Report to date"
-            value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
-          />
+            <input
+              type="date"
+              className="form-input"
+              aria-label="Report to date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+            />
 
-          <select
-            className="form-input"
-            aria-label="Filter report by member"
-            value={memberId}
-            onChange={(e) => setMemberId(e.target.value)}
-          >
-            <option value="">All workspace members</option>
-            {members.map((member) => (
-              <option key={member.user_id} value={member.user_id}>
-                {member.full_name}
-              </option>
-            ))}
-          </select>
+            <select
+              className="form-input"
+              aria-label="Filter report by member"
+              value={memberId}
+              onChange={(e) => setMemberId(e.target.value)}
+            >
+              <option value="">All workspace members</option>
+              {members.map((member) => (
+                <option key={member.user_id} value={member.user_id}>
+                  {member.full_name}
+                </option>
+              ))}
+            </select>
+          </div>
 
           {hasFilters && (
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-secondary btn-sm filter-clear"
               onClick={() => {
                 setMemberId("");
                 setFromDate("");
@@ -210,10 +212,12 @@ export function ReportsPage() {
         <LoadingState label="Generating report..." />
       ) : summary ? (
         <>
-          <div className="card" style={{ marginBottom: 18 }}>
-            <div className="section-header-row">
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <BarChart3 size={18} color="var(--primary)" />
+          <div className="card report-hero" style={{ marginBottom: 18 }}>
+            <div className="report-summary-header">
+              <div className="section-title-wrap">
+                <span className="section-icon" aria-hidden="true">
+                  <BarChart3 size={16} />
+                </span>
                 <h2 className="section-heading" style={{ margin: 0 }}>
                   Task Completion Summary
                 </h2>
@@ -224,35 +228,35 @@ export function ReportsPage() {
               </span>
             </div>
 
-            <div style={{ marginBottom: 16 }}>
+            <div>
               <ProgressBar
                 percent={summary.task_summary.completion_rate}
                 label="Completion Rate"
               />
             </div>
 
-            <div className="stats-grid" style={{ marginBottom: 0 }}>
-              <div className="card">
+            <div className="report-stats">
+              <div className="stat-tile">
                 <div className="stat-label">Total Tasks</div>
                 <div className="stat-value">{summary.task_summary.total}</div>
               </div>
-              <div className="card">
+              <div className="stat-tile">
                 <div className="stat-label">To Do</div>
                 <div className="stat-value">{summary.task_summary.todo}</div>
               </div>
-              <div className="card">
+              <div className="stat-tile">
                 <div className="stat-label">In Progress</div>
                 <div className="stat-value">
                   {summary.task_summary.in_progress}
                 </div>
               </div>
-              <div className="card">
+              <div className="stat-tile">
                 <div className="stat-label">Completed</div>
                 <div className="stat-value">
                   {summary.task_summary.completed}
                 </div>
               </div>
-              <div className="card">
+              <div className="stat-tile">
                 <div className="stat-label">Overdue</div>
                 <div
                   className={`stat-value ${
@@ -268,8 +272,10 @@ export function ReportsPage() {
           <div className="two-col-grid">
             <div className="card">
               <div className="section-header-row">
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <FolderKanban size={18} color="var(--primary)" />
+                <div className="section-title-wrap">
+                  <span className="section-icon" aria-hidden="true">
+                    <FolderKanban size={16} />
+                  </span>
                   <h2 className="section-heading" style={{ margin: 0 }}>
                     Project Progress
                   </h2>
@@ -294,7 +300,7 @@ export function ReportsPage() {
                     <Link
                       key={project.id}
                       to={`/app/projects/${project.id}`}
-                      className="card stat-card-link"
+                      className="card stat-card-link project-mini-card"
                       style={{ padding: 14 }}
                     >
                       <div
@@ -318,8 +324,10 @@ export function ReportsPage() {
 
             <div className="card">
               <div className="section-header-row">
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Sparkles size={18} color="var(--primary)" />
+                <div className="section-title-wrap">
+                  <span className="section-icon" aria-hidden="true">
+                    <Sparkles size={16} />
+                  </span>
                   <h2 className="section-heading" style={{ margin: 0 }}>
                     Upcoming Events
                   </h2>
@@ -342,21 +350,25 @@ export function ReportsPage() {
                 <ul className="deadline-list">
                   {summary.upcoming_events.map((ev) => (
                     <li key={ev.id} className="deadline-item">
-                      <div>
-                        <Link
-                          to={`/app/events/${ev.id}`}
-                          className="task-title-link"
-                        >
-                          {ev.title}
-                        </Link>
-                        <div className="text-muted-sm">
+                      <div className="deadline-main">
+                        <div className="deadline-title-row">
+                          <Link
+                            to={`/app/events/${ev.id}`}
+                            className="task-title-link"
+                          >
+                            {ev.title}
+                          </Link>
+                        </div>
+                        <div className="deadline-meta">
                           {formatEventDateTime(ev.starts_at, ev.timezone)} (
                           {ev.timezone})
                         </div>
                       </div>
-                      <span className="badge badge-status-in_progress">
-                        {ev.readiness_percent}% ready
-                      </span>
+                      <div className="deadline-badges">
+                        <span className="badge badge-status-in_progress">
+                          {ev.readiness_percent}% ready
+                        </span>
+                      </div>
                     </li>
                   ))}
                 </ul>

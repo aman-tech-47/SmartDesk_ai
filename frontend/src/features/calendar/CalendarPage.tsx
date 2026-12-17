@@ -241,14 +241,14 @@ export function CalendarPage() {
           </p>
         </div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div className="page-header-actions">
           <button
             type="button"
             className="btn btn-secondary"
             onClick={() => setCreateEventOpen(true)}
             disabled={!activeWorkspace}
           >
-            <Plus size={15} />
+            <Plus size={15} aria-hidden="true" />
             <span>New Event</span>
           </button>
           <button
@@ -257,7 +257,7 @@ export function CalendarPage() {
             onClick={() => setCreateTaskOpen(true)}
             disabled={!activeWorkspace}
           >
-            <Plus size={15} />
+            <Plus size={15} aria-hidden="true" />
             <span>New Task</span>
           </button>
         </div>
@@ -296,6 +296,7 @@ export function CalendarPage() {
             <button
               key={mode}
               type="button"
+              aria-pressed={view === mode}
               className={`btn btn-sm ${
                 view === mode ? "btn-primary" : "btn-secondary"
               }`}
@@ -415,12 +416,14 @@ export function CalendarPage() {
                     }`}
                     onClick={() => setSelectedKey(key)}
                     aria-label={`Select ${key}`}
+                    aria-pressed={isSelected}
                   >
                     <span className="calendar-day-num">{day.getDate()}</span>
                     <div className="calendar-cell-items">
                       {dayItems.slice(0, 3).map((item) => (
                         <span
                           key={`${item.item_type}-${item.id}`}
+                          title={item.title}
                           className={`calendar-pill ${
                             item.item_type === "task"
                               ? "cal-badge-task"
@@ -461,7 +464,7 @@ export function CalendarPage() {
                   }
                 )}
               </h2>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -480,10 +483,13 @@ export function CalendarPage() {
             </div>
 
             {selectedDayItems.length === 0 ? (
-              <p className="text-muted-sm">
-                No tasks or events on this date. Use + Task or + Event to add
-                one.
-              </p>
+              <div className="calendar-empty-day">
+                <CalendarIcon size={22} color="var(--primary)" aria-hidden="true" />
+                <p>
+                  No tasks or events on this date. Use + Task or + Event to add
+                  one.
+                </p>
+              </div>
             ) : (
               <ul className="deadline-list">
                 {selectedDayItems.map((item) => (
