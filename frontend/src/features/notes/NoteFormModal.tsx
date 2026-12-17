@@ -163,7 +163,7 @@ export function NoteFormModal({
       <form onSubmit={handleSubmit} noValidate>
         <div className="form-group">
           <label htmlFor="note-title-input" className="form-label">
-            Title <span style={{ color: "var(--danger)" }}>*</span>
+            Title <span className="text-danger">*</span>
           </label>
           <input
             id="note-title-input"
@@ -232,7 +232,7 @@ export function NoteFormModal({
           </div>
         </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+        <div className="modal-actions">
           <button
             type="button"
             className="btn btn-secondary"

@@ -20,6 +20,13 @@ export function ProfilePage() {
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
 
+  const initials = (user?.full_name || "U")
+    .split(" ")
+    .map((part) => part[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -87,19 +94,27 @@ export function ProfilePage() {
   return (
     <div>
       <div className="page-header">
-        <div>
-          <h1 className="page-title">My Profile</h1>
-          <p className="page-description">
-            View and update your personal Zuno account details.
-          </p>
+        <div className="profile-heading">
+          <span className="profile-avatar" aria-hidden="true">
+            {initials}
+          </span>
+          <div className="profile-heading-text">
+            <h1 className="page-title">My Profile</h1>
+            <p className="page-description">
+              View and update your personal Zuno account details.
+            </p>
+            <span className="profile-email">{user?.email}</span>
+          </div>
         </div>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={() => void handleSignOut()}
-        >
-          Sign Out
-        </button>
+        <div className="page-header-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void handleSignOut()}
+          >
+            Sign Out
+          </button>
+        </div>
       </div>
 
       <div className="two-col-grid">
@@ -128,6 +143,7 @@ export function ProfilePage() {
                 className="form-input"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
+                autoComplete="name"
                 required
               />
             </div>
@@ -141,6 +157,7 @@ export function ProfilePage() {
                 type="email"
                 className="form-input"
                 value={user?.email || ""}
+                autoComplete="email"
                 disabled
               />
             </div>

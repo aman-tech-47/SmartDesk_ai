@@ -18,8 +18,16 @@ import {
   Sparkles,
   User as UserIcon,
   Users,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { useWorkspace } from "../../app/WorkspaceContext";
@@ -34,17 +42,68 @@ import { LoadingState } from "../ui/LoadingState";
 import { Modal } from "../ui/Modal";
 import { ThemeToggle } from "../ui/ThemeToggle";
 
-const NAV_ITEMS = [
-  { to: "/app/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/app/tasks", label: "My Tasks", icon: CheckSquare },
-  { to: "/app/projects", label: "Projects", icon: FolderKanban },
-  { to: "/app/events", label: "Events", icon: Sparkles },
-  { to: "/app/calendar", label: "Calendar", icon: Calendar },
-  { to: "/app/notes", label: "Notes", icon: FileText },
-  { to: "/app/team", label: "Team", icon: Users },
-  { to: "/app/reports", label: "Reports", icon: BarChart3 },
-  { to: "/app/settings", label: "Settings", icon: Settings },
+const NAV_GROUPS = [
+  {
+    label: "Overview",
+    items: [
+      { to: "/app/dashboard", label: "Dashboard", icon: LayoutDashboard },
+    ],
+  },
+  {
+    label: "Work",
+    items: [
+      { to: "/app/tasks", label: "My Tasks", icon: CheckSquare },
+      { to: "/app/projects", label: "Projects", icon: FolderKanban },
+      { to: "/app/events", label: "Events", icon: Sparkles },
+      { to: "/app/calendar", label: "Calendar", icon: Calendar },
+    ],
+  },
+  {
+    label: "Workspace",
+    items: [
+      { to: "/app/notes", label: "Notes", icon: FileText },
+      { to: "/app/team", label: "Team", icon: Users },
+      { to: "/app/reports", label: "Reports", icon: BarChart3 },
+    ],
+  },
+  {
+    label: "Account",
+    items: [
+      { to: "/app/settings", label: "Settings", icon: Settings },
+    ],
+  },
 ];
+
+const SEARCH_GROUP_LABELS: Record<SearchResultItem["entity_type"], string> = {
+  task: "Tasks",
+  project: "Projects",
+  event: "Events",
+  note: "Notes",
+};
+
+const SEARCH_GROUP_ORDER: SearchResultItem["entity_type"][] = [
+  "task",
+  "project",
+  "event",
+  "note",
+];
+
+function SearchResultIcon({
+  type,
+}: {
+  type: SearchResultItem["entity_type"];
+}) {
+  switch (type) {
+    case "task":
+      return <CheckSquare size={15} aria-hidden="true" />;
+    case "project":
+      return <FolderKanban size={15} aria-hidden="true" />;
+    case "event":
+      return <Sparkles size={15} aria-hidden="true" />;
+    case "note":
+      return <FileText size={15} aria-hidden="true" />;
+  }
+}
 
 export function AppShell() {
   const { user, logout } = useAuth();
@@ -61,6 +120,7 @@ export function AppShell() {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
 
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
@@ -71,6 +131,9 @@ export function AppShell() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchActiveIndex, setSearchActiveIndex] = useState(-1);
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null);
+  const mobileSearchOpenRef = useRef(false);
 
   const [newWsModalOpen, setNewWsModalOpen] = useState(false);
   const [newWsName, setNewWsName] = useState("");
@@ -84,6 +147,13 @@ export function AppShell() {
 
   const topbarRef = useRef<HTMLElement>(null);
   const userId = user?.id ?? null;
+
+  useEffect(() => {
+    mobileSearchOpenRef.current = mobileSearchOpen;
+    if (mobileSearchOpen) {
+      window.setTimeout(() => mobileSearchInputRef.current?.focus(), 0);
+    }
+  }, [mobileSearchOpen]);
 
   const loadNotifications = useCallback(async () => {
     if (!userId) return;
@@ -111,6 +181,9 @@ export function AppShell() {
         setNotifOpen(false);
         setProfileMenuOpen(false);
         setSearchOpen(false);
+        if (mobileSearchOpenRef.current) {
+          setMobileSearchOpen(false);
+        }
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -120,6 +193,7 @@ export function AppShell() {
         setNotifOpen(false);
         setProfileMenuOpen(false);
         setSearchOpen(false);
+        setMobileSearchOpen(false);
       }
     };
     document.addEventListener("mousedown", handleOutside);
@@ -166,11 +240,13 @@ export function AppShell() {
         setSearchResults([]);
         setSearchOpen(false);
         setSearchError(null);
+        setSearchActiveIndex(-1);
         return;
       }
       setSearching(true);
       setSearchError(null);
       setSearchOpen(true);
+      setSearchActiveIndex(-1);
       try {
         const res = await searchApi.search(activeWorkspace.id, cleaned);
         setSearchResults(res.results);
@@ -233,6 +309,104 @@ export function AppShell() {
     navigate("/login", { replace: true });
   };
 
+  const handleSearchInputKeyDown = (
+    event: ReactKeyboardEvent<HTMLInputElement>
+  ) => {
+    if (!searchOpen || searchResults.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setSearchActiveIndex((prev) => (prev + 1) % searchResults.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setSearchActiveIndex((prev) =>
+        prev <= 0 ? searchResults.length - 1 : prev - 1
+      );
+    } else if (event.key === "Enter" && searchActiveIndex >= 0) {
+      event.preventDefault();
+      const item = searchResults[searchActiveIndex];
+      if (item) {
+        setSearchOpen(false);
+        setMobileSearchOpen(false);
+        navigate(getSearchRoute(item));
+      }
+    }
+  };
+
+  const renderSearchResults = () => {
+    if (!searchOpen) return null;
+    return (
+      <div
+        className="dropdown-menu dropdown-menu-left search-results-menu"
+        role="listbox"
+        aria-label="Search results"
+      >
+        {searching ? (
+          <div className="search-empty-msg" role="status">
+            <span className="spinner spinner-sm" aria-hidden="true" />
+            <span>Searching...</span>
+          </div>
+        ) : searchError ? (
+          <div className="search-empty-msg text-danger" role="alert">
+            {searchError}
+          </div>
+        ) : searchResults.length === 0 ? (
+          <div className="search-empty-msg">
+            No matching items found. Try a task, project, event, or note
+            title.
+          </div>
+        ) : (
+          SEARCH_GROUP_ORDER.map((type) => {
+            const groupItems = searchResults.filter(
+              (item) => item.entity_type === type
+            );
+            if (groupItems.length === 0) return null;
+            return (
+              <div key={type} className="search-result-group">
+                <div className="search-result-group-label">
+                  {SEARCH_GROUP_LABELS[type]}
+                </div>
+                {groupItems.map((item) => {
+                  const flatIndex = searchResults.indexOf(item);
+                  return (
+                    <button
+                      key={`${item.entity_type}-${item.id}`}
+                      type="button"
+                      className={`dropdown-item search-result-item ${
+                        flatIndex === searchActiveIndex ? "active" : ""
+                      }`}
+                      role="option"
+                      aria-selected={flatIndex === searchActiveIndex}
+                      onMouseEnter={() => setSearchActiveIndex(flatIndex)}
+                      onClick={() => {
+                        setSearchOpen(false);
+                        setMobileSearchOpen(false);
+                        navigate(getSearchRoute(item));
+                      }}
+                    >
+                      <span className="search-result-icon" aria-hidden="true">
+                        <SearchResultIcon type={item.entity_type} />
+                      </span>
+                      <span className="search-result-text">
+                        <span className="search-result-title">
+                          {item.title}
+                        </span>
+                        {item.subtitle && (
+                          <span className="text-muted-sm" style={{ display: "block", fontSize: "0.78rem" }}>
+                            {item.subtitle}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })
+        )}
+      </div>
+    );
+  };
+
   const initials = (user?.full_name || "U")
     .split(" ")
     .map((part) => part[0])
@@ -240,11 +414,19 @@ export function AppShell() {
     .join("")
     .toUpperCase();
 
+  const workspaceInitial = (activeWorkspace?.name || "W")
+    .trim()
+    .charAt(0)
+    .toUpperCase();
+
   const canManageWorkspace =
     activeWorkspace?.role === "owner" || activeWorkspace?.role === "admin";
 
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
       <div
         className={`sidebar-backdrop ${mobileMenuOpen ? "visible" : ""}`}
         onClick={() => setMobileMenuOpen(false)}
@@ -282,20 +464,35 @@ export function AppShell() {
               <PanelLeftClose size={17} />
             )}
           </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm sidebar-mobile-close"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Close navigation menu"
+          >
+            <X size={18} />
+          </button>
         </div>
 
         <nav className="sidebar-nav" aria-label="Workspace navigation">
-          {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}
-              onClick={() => setMobileMenuOpen(false)}
-              title={sidebarCollapsed ? label : undefined}
-            >
-              <Icon size={18} />
-              {!sidebarCollapsed && <span>{label}</span>}
-            </NavLink>
+          {NAV_GROUPS.map((group) => (
+            <div className="nav-group" key={group.label}>
+              <span className="nav-group-label">{group.label}</span>
+              {group.items.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  className={({ isActive }) =>
+                    `nav-item ${isActive ? "active" : ""}`
+                  }
+                  onClick={() => setMobileMenuOpen(false)}
+                  title={sidebarCollapsed ? label : undefined}
+                >
+                  <Icon size={18} aria-hidden="true" />
+                  {!sidebarCollapsed && <span>{label}</span>}
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
       </aside>
@@ -318,7 +515,7 @@ export function AppShell() {
             <div className="dropdown-wrapper">
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
+                className="btn btn-secondary btn-sm workspace-selector-btn"
                 onClick={() => {
                   setWsMenuOpen((prev) => !prev);
                   setCreateMenuOpen(false);
@@ -328,12 +525,25 @@ export function AppShell() {
                 aria-expanded={wsMenuOpen}
                 aria-label="Workspace selector"
               >
-                <span>{activeWorkspace?.name || "Select Workspace"}</span>
+                <span className="workspace-tile" aria-hidden="true">
+                  {workspaceInitial}
+                </span>
+                <span className="workspace-selector-text">
+                  <span className="workspace-selector-name">
+                    {activeWorkspace?.name || "Select Workspace"}
+                  </span>
+                  {activeWorkspace?.role && (
+                    <span className="workspace-selector-role">
+                      {activeWorkspace.role}
+                    </span>
+                  )}
+                </span>
                 <ChevronDown size={15} />
               </button>
 
               {wsMenuOpen && (
                 <div className="dropdown-menu dropdown-menu-left" role="menu">
+                  <div className="dropdown-label">Your workspaces</div>
                   {workspaces.map((ws) => (
                     <button
                       key={ws.id}
@@ -346,7 +556,9 @@ export function AppShell() {
                       }}
                     >
                       <span>{ws.name}</span>
-                      {ws.id === activeWorkspace?.id && <Check size={15} />}
+                      {ws.id === activeWorkspace?.id && (
+                        <Check size={15} aria-hidden="true" />
+                      )}
                     </button>
                   ))}
                   <div className="dropdown-divider" />
@@ -365,9 +577,18 @@ export function AppShell() {
               )}
             </div>
 
-            <div className="dropdown-wrapper">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm mobile-search-btn"
+              onClick={() => setMobileSearchOpen(true)}
+              aria-label="Open search"
+            >
+              <Search size={18} />
+            </button>
+
+            <div className="dropdown-wrapper search-wrapper">
               <form className="search-box" onSubmit={handleSearchSubmit}>
-                <Search size={15} className="search-icon" />
+                <Search size={15} className="search-icon" aria-hidden="true" />
                 <input
                   type="search"
                   className="search-input"
@@ -376,56 +597,18 @@ export function AppShell() {
                   onChange={(e) => {
                     const next = e.target.value;
                     setSearchQuery(next);
+                    setSearchActiveIndex(-1);
                     if (!next.trim()) {
                       setSearchOpen(false);
                       setSearchResults([]);
                     }
                   }}
+                  onKeyDown={handleSearchInputKeyDown}
                   aria-label="Global search"
                 />
               </form>
 
-              {searchOpen && (
-                <div
-                  className="dropdown-menu dropdown-menu-left search-results-menu"
-                  role="listbox"
-                  aria-label="Search results"
-                >
-                  {searching ? (
-                    <div className="search-empty-msg">Searching...</div>
-                  ) : searchError ? (
-                    <div className="search-empty-msg text-danger">
-                      {searchError}
-                    </div>
-                  ) : searchResults.length === 0 ? (
-                    <div className="search-empty-msg">
-                      No matching items found.
-                    </div>
-                  ) : (
-                    searchResults.map((item) => (
-                      <button
-                        key={`${item.entity_type}-${item.id}`}
-                        type="button"
-                        className="dropdown-item"
-                        role="option"
-                        onClick={() => {
-                          setSearchOpen(false);
-                          navigate(getSearchRoute(item));
-                        }}
-                      >
-                        <div>
-                          <div style={{ fontWeight: 600 }}>{item.title}</div>
-                          {item.subtitle && (
-                            <div className="text-muted-sm" style={{ fontSize: "0.78rem" }}>
-                              {item.subtitle}
-                            </div>
-                          )}
-                        </div>
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
+              {renderSearchResults()}
             </div>
           </div>
 
@@ -451,6 +634,7 @@ export function AppShell() {
 
               {createMenuOpen && (
                 <div className="dropdown-menu" role="menu">
+                  <div className="dropdown-label">Create new</div>
                   <button
                     type="button"
                     className="dropdown-item"
@@ -460,7 +644,8 @@ export function AppShell() {
                       navigate("/app/tasks?new=1");
                     }}
                   >
-                    New Task
+                    <span>New Task</span>
+                    <CheckSquare size={15} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -471,7 +656,8 @@ export function AppShell() {
                       navigate("/app/projects?new=1");
                     }}
                   >
-                    New Project
+                    <span>New Project</span>
+                    <FolderKanban size={15} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -482,7 +668,8 @@ export function AppShell() {
                       navigate("/app/events?new=1");
                     }}
                   >
-                    New Event
+                    <span>New Event</span>
+                    <Sparkles size={15} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -493,7 +680,8 @@ export function AppShell() {
                       navigate("/app/notes?new=1");
                     }}
                   >
-                    New Note
+                    <span>New Note</span>
+                    <FileText size={15} aria-hidden="true" />
                   </button>
                 </div>
               )}
@@ -523,20 +711,10 @@ export function AppShell() {
               </button>
 
               {notifOpen && (
-                <div className="dropdown-menu" style={{ minWidth: 290 }}>
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      padding: "6px 10px",
-                      fontSize: "0.85rem",
-                      fontWeight: 600,
-                      gap: 8,
-                    }}
-                  >
-                    <span>Notifications</span>
-                    <div style={{ display: "flex", gap: 8 }}>
+                <div className="dropdown-menu notif-menu">
+                  <div className="notif-menu-header">
+                    <span className="notif-menu-title">Notifications</span>
+                    <div className="notif-menu-actions">
                       {unreadCount > 0 && (
                         <button
                           type="button"
@@ -557,20 +735,12 @@ export function AppShell() {
                       </Link>
                     </div>
                   </div>
-                  <div className="dropdown-divider" />
                   {recentNotifications.length === 0 ? (
-                    <p
-                      style={{
-                        margin: 0,
-                        padding: "12px 10px",
-                        color: "var(--text-muted)",
-                        fontSize: "0.86rem",
-                      }}
-                    >
+                    <p className="notif-empty">
                       No notifications yet. You&apos;re all caught up.
                     </p>
                   ) : (
-                    <div className="notif-popover-list">
+                    <div className="notif-menu-body notif-popover-list">
                       {recentNotifications.map((item) => (
                         <button
                           key={item.id}
@@ -580,14 +750,29 @@ export function AppShell() {
                           }`}
                           onClick={() => void handleOpenNotification(item)}
                         >
-                          <div>
-                            <div style={{ fontWeight: item.is_read ? 500 : 700 }}>
+                          {!item.is_read && (
+                            <span
+                              className="notif-unread-dot"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="notif-item-text">
+                            <span
+                              className="notif-item-title"
+                              style={{
+                                display: "block",
+                                fontWeight: item.is_read ? 500 : 700,
+                              }}
+                            >
                               {item.title}
-                            </div>
-                            <div className="text-muted-sm" style={{ fontSize: "0.78rem" }}>
+                            </span>
+                            <span
+                              className="notif-item-message"
+                              style={{ display: "block" }}
+                            >
                               {item.message}
-                            </div>
-                          </div>
+                            </span>
+                          </span>
                         </button>
                       ))}
                     </div>
@@ -615,12 +800,13 @@ export function AppShell() {
 
               {profileMenuOpen && (
                 <div className="dropdown-menu" role="menu">
-                  <div style={{ padding: "8px 10px" }}>
-                    <div style={{ fontWeight: 600, fontSize: "0.9rem" }}>
-                      {user?.full_name}
-                    </div>
-                    <div style={{ color: "var(--text-subtle)", fontSize: "0.8rem" }}>
-                      {user?.email}
+                  <div className="user-menu-header">
+                    <span className="avatar-circle" aria-hidden="true">
+                      {initials}
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="user-menu-name">{user?.full_name}</div>
+                      <div className="user-menu-email">{user?.email}</div>
                     </div>
                   </div>
                   <div className="dropdown-divider" />
@@ -634,7 +820,7 @@ export function AppShell() {
                     }}
                   >
                     <span>My Profile</span>
-                    <UserIcon size={15} />
+                    <UserIcon size={15} aria-hidden="true" />
                   </button>
                   {canManageWorkspace && (
                     <button
@@ -647,7 +833,7 @@ export function AppShell() {
                       }}
                     >
                       <span>Workspace Settings</span>
-                      <Settings size={15} />
+                      <Settings size={15} aria-hidden="true" />
                     </button>
                   )}
                   <div className="dropdown-divider" />
@@ -658,15 +844,55 @@ export function AppShell() {
                     onClick={() => void handleSignOut()}
                   >
                     <span>Sign Out</span>
-                    <LogOut size={15} />
+                    <LogOut size={15} aria-hidden="true" />
                   </button>
                 </div>
               )}
             </div>
           </div>
+
+          {mobileSearchOpen && (
+            <div className="mobile-search-panel">
+              <form className="mobile-search-form" onSubmit={handleSearchSubmit}>
+                <Search size={16} className="search-icon" aria-hidden="true" />
+                <input
+                  ref={mobileSearchInputRef}
+                  type="search"
+                  className="search-input"
+                  placeholder="Search tasks, projects, events, notes..."
+                  value={searchQuery}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSearchQuery(next);
+                    setSearchActiveIndex(-1);
+                    if (!next.trim()) {
+                      setSearchOpen(false);
+                      setSearchResults([]);
+                    }
+                  }}
+                  onKeyDown={handleSearchInputKeyDown}
+                  aria-label="Global search"
+                />
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm mobile-search-close"
+                  onClick={() => {
+                    setMobileSearchOpen(false);
+                    setSearchOpen(false);
+                  }}
+                  aria-label="Close search"
+                >
+                  <X size={18} />
+                </button>
+              </form>
+              <div className="mobile-search-results">
+                {renderSearchResults()}
+              </div>
+            </div>
+          )}
         </header>
 
-        <main className="page-content">
+        <main className="page-content" id="main-content" tabIndex={-1}>
           {workspacesLoading ? (
             <LoadingState label="Loading workspace..." />
           ) : workspacesError ? (
@@ -703,7 +929,7 @@ export function AppShell() {
               required
             />
           </div>
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <div className="modal-actions">
             <button
               type="button"
               className="btn btn-secondary"
