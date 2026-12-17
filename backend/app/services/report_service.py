@@ -147,7 +147,9 @@ def get_report_summary(
         )
         .limit(10)
     ).all()
-    project_stats = project_task_stats_map(db, [p.id for p in projects])
+    project_stats = project_task_stats_map(
+        db, [p.id for p in projects], workspace_id=workspace_id
+    )
 
     event_conditions = [
         Event.workspace_id == workspace_id,
@@ -175,7 +177,9 @@ def get_report_summary(
         .order_by(Event.starts_at.asc())
         .limit(10)
     ).all()
-    event_stats = event_task_stats_map(db, [e.id for e in events])
+    event_stats = event_task_stats_map(
+        db, [e.id for e in events], workspace_id=workspace_id
+    )
 
     return ReportSummaryResponse(
         workspace_id=workspace_id,

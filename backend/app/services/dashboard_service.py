@@ -97,7 +97,9 @@ def get_dashboard_summary(
         )
         .limit(4)
     ).all()
-    project_stats = project_task_stats_map(db, [p.id for p in active_projects_rows])
+    project_stats = project_task_stats_map(
+        db, [p.id for p in active_projects_rows], workspace_id=workspace_id
+    )
 
     event_conditions = [
         Event.workspace_id == workspace_id,
@@ -116,7 +118,9 @@ def get_dashboard_summary(
         .order_by(Event.starts_at.asc(), Event.created_at.desc())
         .limit(4)
     ).all()
-    event_stats = event_task_stats_map(db, [e.id for e in upcoming_events_rows])
+    event_stats = event_task_stats_map(
+        db, [e.id for e in upcoming_events_rows], workspace_id=workspace_id
+    )
 
     return DashboardSummaryResponse(
         workspace_id=workspace_id,

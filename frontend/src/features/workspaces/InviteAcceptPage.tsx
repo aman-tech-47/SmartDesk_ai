@@ -77,8 +77,7 @@ export function InviteAcceptPage() {
         {preview && (
           <div>
             <p style={{ marginTop: 0, lineHeight: 1.55 }}>
-              <strong>{preview.invited_by_name}</strong> invited{" "}
-              <strong>{preview.email}</strong> to join{" "}
+              <strong>{preview.invited_by_name}</strong> invited you to join{" "}
               <strong>{preview.workspace_name}</strong> as{" "}
               <span className="role-badge">{preview.role}</span>.
             </p>
@@ -92,8 +91,8 @@ export function InviteAcceptPage() {
             ) : !user ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <p className="text-muted-sm" style={{ margin: 0 }}>
-                  Sign in or create an account with <strong>{preview.email}</strong>{" "}
-                  to join this workspace.
+                  Sign in or create an account with the email address that
+                  received this invitation to join this workspace.
                 </p>
                 <Link
                   to="/login"

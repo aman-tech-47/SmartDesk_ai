@@ -6,8 +6,10 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.permissions import Capability
 from app.models.note import Note
 from app.models.user import User
+from app.models.workspace import WorkspaceMember
 from app.schemas.note import (
     NoteCreateRequest,
     NoteListResponse,
@@ -15,8 +17,8 @@ from app.schemas.note import (
     NoteUpdateRequest,
 )
 from app.schemas.task import TaskEventSummary, TaskProjectSummary
+from app.services.authorization import ensure_workspace_capability
 from app.services.task_service import (
-    ensure_membership,
     ensure_utc,
     user_summary,
     validate_project_and_event,
@@ -55,9 +57,21 @@ def _note_load_options():
     )
 
 
-def _load_note_or_404(db: Session, note_id: UUID) -> Note:
+def _load_note_for_user_or_404(
+    db: Session, note_id: UUID, current_user: User
+) -> Note:
+    """Load a note only when the user belongs to its workspace (else 404)."""
     note = db.scalar(
-        select(Note).options(*_note_load_options()).where(Note.id == note_id)
+        select(Note)
+        .join(
+            WorkspaceMember,
+            WorkspaceMember.workspace_id == Note.workspace_id,
+        )
+        .options(*_note_load_options())
+        .where(
+            Note.id == note_id,
+            WorkspaceMember.user_id == current_user.id,
+        )
     )
     if note is None:
         raise HTTPException(
@@ -114,7 +128,9 @@ def create_note(
     db: Session, current_user: User, payload: NoteCreateRequest
 ) -> NoteResponse:
     """Create a note inside an authorized workspace."""
-    ensure_membership(db, payload.workspace_id, current_user.id)
+    ensure_workspace_capability(
+        db, payload.workspace_id, current_user.id, Capability.RESOURCE_CREATE
+    )
     validate_project_and_event(
         db, payload.workspace_id, payload.project_id, payload.event_id
     )
@@ -130,14 +146,13 @@ def create_note(
     db.add(note)
     db.commit()
 
-    loaded = _load_note_or_404(db, note.id)
+    loaded = _load_note_for_user_or_404(db, note.id, current_user)
     return serialize_note(loaded)
 
 
 def get_note(db: Session, note_id: UUID, current_user: User) -> NoteResponse:
     """Fetch a single note after verifying workspace membership."""
-    note = _load_note_or_404(db, note_id)
-    ensure_membership(db, note.workspace_id, current_user.id)
+    note = _load_note_for_user_or_404(db, note_id, current_user)
     return serialize_note(note)
 
 
@@ -145,8 +160,10 @@ def update_note(
     db: Session, note_id: UUID, current_user: User, payload: NoteUpdateRequest
 ) -> NoteResponse:
     """Partially update a note's title, content, or project/event links."""
-    note = _load_note_or_404(db, note_id)
-    ensure_membership(db, note.workspace_id, current_user.id)
+    note = _load_note_for_user_or_404(db, note_id, current_user)
+    ensure_workspace_capability(
+        db, note.workspace_id, current_user.id, Capability.RESOURCE_EDIT
+    )
 
     fields = payload.model_fields_set
 
@@ -172,13 +189,15 @@ def update_note(
     db.add(note)
     db.commit()
 
-    refreshed = _load_note_or_404(db, note.id)
+    refreshed = _load_note_for_user_or_404(db, note.id, current_user)
     return serialize_note(refreshed)
 
 
 def delete_note(db: Session, note_id: UUID, current_user: User) -> None:
-    """Delete a note after verifying workspace membership."""
-    note = _load_note_or_404(db, note_id)
-    ensure_membership(db, note.workspace_id, current_user.id)
+    """Delete a note after verifying workspace membership and permission."""
+    note = _load_note_for_user_or_404(db, note_id, current_user)
+    ensure_workspace_capability(
+        db, note.workspace_id, current_user.id, Capability.RESOURCE_DELETE
+    )
     db.delete(note)
     db.commit()

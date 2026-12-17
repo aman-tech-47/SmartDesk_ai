@@ -362,4 +362,29 @@ describe("SmartDesk Phase 4 Calendar, Notes, Team & Notifications", () => {
       expect(notificationApi.markAllRead).toHaveBeenCalled();
     });
   });
+
+  it("keeps invitation email masked and uses generic sign-in instructions", async () => {
+    tokenStorage.clear();
+    vi.mocked(workspaceApi.previewInvitation).mockResolvedValue({
+      workspace_id: "ws-1",
+      workspace_name: "Personal Desk",
+      email: "n***@example.com",
+      role: "member",
+      status: "pending",
+      invited_by_name: "Alex Rivera",
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/invite/invite-token-123"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    expect(
+      await screen.findByText(/email address that received this invitation/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/invited you to join/i)).toBeInTheDocument();
+    expect(screen.queryByText("n***@example.com")).not.toBeInTheDocument();
+    expect(screen.queryByText("newbie@example.com")).not.toBeInTheDocument();
+  });
 });

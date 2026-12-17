@@ -160,17 +160,17 @@ def test_team_invitations_roles_removal_and_notifications(
         "/api/v1/notifications?unread_only=true", headers=teammate_headers
     )
     assert unread_res.status_code == 200
-    assert unread_res.json()["unread_count"] == 2
+    assert unread_res.json()["unread_count"] == 3
     task_notif = unread_res.json()["items"][0]
     assert task_notif["type"] == "task_assigned"
 
-    # Outsider cannot mark teammate's notification read
+    # Outsider gets the same not-found response as a missing notification
     assert (
         client.patch(
             f"/api/v1/notifications/{task_notif['id']}/read",
             headers=outsider_headers,
         ).status_code
-        == 403
+        == 404
     )
 
     # Teammate marks single notification read, then marks all read
@@ -187,7 +187,7 @@ def test_team_invitations_roles_removal_and_notifications(
         headers=teammate_headers,
     )
     assert read_all.status_code == 200
-    assert read_all.json()["marked_count"] == 1
+    assert read_all.json()["marked_count"] == 2
 
     # Pending invitation can be created & revoked
     pending_res = client.post(
