@@ -121,31 +121,39 @@ export function NotificationsPage() {
           </p>
         </div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className={`btn btn-sm ${
-              !unreadOnly ? "btn-primary" : "btn-secondary"
-            }`}
-            onClick={() => {
-              setUnreadOnly(false);
-              setPage(1);
-            }}
+        <div className="page-header-actions">
+          <div
+            className="segmented-toggle"
+            role="group"
+            aria-label="Notification filter"
           >
-            All
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${
-              unreadOnly ? "btn-primary" : "btn-secondary"
-            }`}
-            onClick={() => {
-              setUnreadOnly(true);
-              setPage(1);
-            }}
-          >
-            Unread ({data?.unread_count ?? 0})
-          </button>
+            <button
+              type="button"
+              aria-pressed={!unreadOnly}
+              className={`btn btn-sm ${
+                !unreadOnly ? "btn-primary" : "btn-secondary"
+              }`}
+              onClick={() => {
+                setUnreadOnly(false);
+                setPage(1);
+              }}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              aria-pressed={unreadOnly}
+              className={`btn btn-sm ${
+                unreadOnly ? "btn-primary" : "btn-secondary"
+              }`}
+              onClick={() => {
+                setUnreadOnly(true);
+                setPage(1);
+              }}
+            >
+              Unread ({data?.unread_count ?? 0})
+            </button>
+          </div>
           {(data?.unread_count ?? 0) > 0 && (
             <button
               type="button"
@@ -153,7 +161,7 @@ export function NotificationsPage() {
               disabled={busy}
               onClick={() => void handleMarkAllRead()}
             >
-              <CheckCheck size={15} />
+              <CheckCheck size={15} aria-hidden="true" />
               <span>Mark All as Read</span>
             </button>
           )}
@@ -174,36 +182,37 @@ export function NotificationsPage() {
         />
       ) : (
         <div className="card">
-          <ul className="deadline-list">
+          <ul className="notifications-list">
             {items.map((item) => (
               <li
                 key={item.id}
-                className={`deadline-item ${
-                  !item.is_read ? "notif-unread-row" : ""
-                }`}
+                className={`notification-card ${!item.is_read ? "unread" : ""}`}
               >
-                <button
-                  type="button"
-                  className="notif-link-btn"
-                  onClick={() => void handleOpenItem(item)}
-                >
-                  <div style={{ fontWeight: item.is_read ? 500 : 700 }}>
-                    {item.title}
-                  </div>
-                  <div className="text-muted-sm">{item.message}</div>
-                  <div className="text-muted-sm" style={{ fontSize: "0.78rem" }}>
-                    {new Date(item.created_at).toLocaleString()}
-                  </div>
-                </button>
+                <div className="notification-main">
+                  {!item.is_read && (
+                    <span className="notif-dot" aria-hidden="true" />
+                  )}
+                  <button
+                    type="button"
+                    className="notif-link-btn"
+                    onClick={() => void handleOpenItem(item)}
+                  >
+                    <span className="notification-title">{item.title}</span>
+                    <span className="notification-message">{item.message}</span>
+                    <span className="notification-time">
+                      {new Date(item.created_at).toLocaleString()}
+                    </span>
+                  </button>
+                </div>
 
                 {!item.is_read && (
                   <button
                     type="button"
-                    className="btn btn-ghost btn-sm"
+                    className="btn btn-secondary btn-sm"
                     disabled={busy}
                     onClick={() => void handleMarkRead(item)}
                   >
-                    <Check size={14} />
+                    <Check size={14} aria-hidden="true" />
                     <span>Mark as Read</span>
                   </button>
                 )}

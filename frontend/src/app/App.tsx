@@ -1,12 +1,17 @@
 import type { ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./AuthContext";
+import { ThemeProvider } from "./ThemeContext";
 import { WorkspaceProvider } from "./WorkspaceContext";
 import { AppShell } from "../components/layout/AppShell";
 import { LoadingState } from "../components/ui/LoadingState";
+import { ThemeToggle } from "../components/ui/ThemeToggle";
+import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
 import { LandingPage } from "../features/auth/LandingPage";
 import { LoginPage } from "../features/auth/LoginPage";
 import { RegisterPage } from "../features/auth/RegisterPage";
+import { ResetPasswordPage } from "../features/auth/ResetPasswordPage";
+import { VerifyEmailPage } from "../features/auth/VerifyEmailPage";
 import { NotFoundPage } from "../features/common/NotFoundPage";
 import { CalendarPage } from "../features/calendar/CalendarPage";
 import { DashboardPage } from "../features/dashboard/DashboardPage";
@@ -51,7 +56,7 @@ function PublicOnlyRoute({ children }: { children: ReactNode }) {
   const { user, isLoading } = useAuth();
 
   if (isLoading) {
-    return <LoadingState label="Loading SmartDesk..." />;
+    return <LoadingState label="Loading Zuno..." />;
   }
 
   if (user) {
@@ -61,9 +66,23 @@ function PublicOnlyRoute({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function PublicThemeToggle() {
+  const location = useLocation();
+  if (location.pathname === "/" || location.pathname.startsWith("/app")) {
+    return null;
+  }
+  return (
+    <div className="auth-theme-toggle">
+      <ThemeToggle />
+    </div>
+  );
+}
+
 export function AppRoutes() {
   return (
-    <Routes>
+    <>
+      <PublicThemeToggle />
+      <Routes>
       <Route path="/" element={<LandingPage />} />
       <Route
         path="/register"
@@ -81,6 +100,9 @@ export function AppRoutes() {
           </PublicOnlyRoute>
         }
       />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route
         path="/onboarding/workspace"
         element={
@@ -118,17 +140,20 @@ export function AppRoutes() {
       </Route>
 
       <Route path="*" element={<NotFoundPage />} />
-    </Routes>
+      </Routes>
+    </>
   );
 }
 
 export function App() {
   return (
-    <AuthProvider>
-      <WorkspaceProvider>
-        <AppRoutes />
-      </WorkspaceProvider>
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <WorkspaceProvider>
+          <AppRoutes />
+        </WorkspaceProvider>
+      </AuthProvider>
+    </ThemeProvider>
   );
 }
 

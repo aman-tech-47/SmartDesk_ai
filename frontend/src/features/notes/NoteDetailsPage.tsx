@@ -106,14 +106,14 @@ export function NoteDetailsPage() {
           </p>
         </div>
 
-        <div style={{ display: "flex", gap: 8 }}>
+        <div className="page-header-actions">
           <button
             type="button"
             className="btn btn-secondary"
             onClick={() => setEditOpen(true)}
             disabled={deleting}
           >
-            <Pencil size={15} />
+            <Pencil size={15} aria-hidden="true" />
             <span>Edit Note</span>
           </button>
           <button
@@ -122,7 +122,7 @@ export function NoteDetailsPage() {
             onClick={() => void handleDelete()}
             disabled={deleting}
           >
-            <Trash2 size={15} />
+            <Trash2 size={15} aria-hidden="true" />
             <span>Delete</span>
           </button>
         </div>
@@ -146,7 +146,7 @@ export function NoteDetailsPage() {
       <div className="task-detail-grid">
         <div className="card">
           <h2 className="section-heading">Content</h2>
-          <p className="task-description-text">
+          <p className="note-content-text">
             {note.content || "No content yet."}
           </p>
         </div>

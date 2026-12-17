@@ -46,6 +46,7 @@ describe("SmartDesk Automatic JWT Token Refresh", () => {
         full_name: "Alex Rivera",
         email: "alex@example.com",
         is_active: true,
+        is_email_verified: true,
         created_at: "2026-12-04T00:00:00Z",
       },
     });
@@ -113,6 +114,7 @@ describe("SmartDesk Automatic JWT Token Refresh", () => {
           full_name: "Alex Rivera",
           email: "alex@example.com",
           is_active: true,
+          is_email_verified: true,
           created_at: "2026-12-04T00:00:00Z",
         },
       })
@@ -124,6 +126,7 @@ describe("SmartDesk Automatic JWT Token Refresh", () => {
           full_name: "Alex Rivera",
           email: "alex@example.com",
           is_active: true,
+          is_email_verified: true,
           created_at: "2026-12-04T00:00:00Z",
         },
       });

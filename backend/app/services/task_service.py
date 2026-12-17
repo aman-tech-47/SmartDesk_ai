@@ -11,7 +11,7 @@ from app.models.notification import NotificationType
 from app.models.project import Project
 from app.models.task import Task, TaskPriority, TaskStatus
 from app.models.user import User
-from app.models.workspace import WorkspaceMember
+from app.models.workspace import Workspace, WorkspaceMember
 from app.schemas.task import (
     TaskCreateRequest,
     TaskDueFilter,
@@ -22,6 +22,8 @@ from app.schemas.task import (
     TaskUpdateRequest,
     TaskUserSummary,
 )
+from app.services.email import EmailService
+from app.services.email.formatting import format_datetime_label
 from app.services.notification_service import add_notification
 
 
@@ -300,6 +302,26 @@ def create_task(
     db.commit()
 
     loaded = _load_task_or_404(db, task.id)
+    if loaded.assignee is not None and loaded.assignee.id != current_user.id and loaded.assignee.is_active:
+        workspace = db.get(Workspace, loaded.workspace_id)
+        email_service = EmailService()
+        rendered = email_service.build_task_assigned_email(
+            recipient_name=loaded.assignee.full_name,
+            task_id=str(loaded.id),
+            task_title=loaded.title,
+            task_description=loaded.description,
+            assigned_by_name=current_user.full_name,
+            due_date_label=format_datetime_label(loaded.due_date),
+            workspace_name=workspace.name if workspace else "Workspace",
+        )
+        email_service.enqueue_email(
+            db,
+            recipient=loaded.assignee.email,
+            rendered=rendered,
+            category="task",
+            user_id=loaded.assignee.id,
+        )
+
     return serialize_task(loaded)
 
 
@@ -318,6 +340,8 @@ def update_task(
     ensure_membership(db, task.workspace_id, current_user.id)
 
     fields = payload.model_fields_set
+    previous_status = task.status
+    previous_assignee_id = task.assignee_id
 
     if "title" in fields:
         if payload.title is None:
@@ -348,8 +372,6 @@ def update_task(
 
     if "due_date" in fields:
         task.due_date = payload.due_date
-
-    previous_assignee_id = task.assignee_id
 
     if "assignee_id" in fields:
         if payload.assignee_id is not None:
@@ -387,6 +409,74 @@ def update_task(
     db.commit()
 
     refreshed = _load_task_or_404(db, task.id)
+    workspace = db.get(Workspace, refreshed.workspace_id)
+    workspace_name = workspace.name if workspace else "Workspace"
+    email_service = EmailService()
+
+    if (
+        "assignee_id" in fields
+        and refreshed.assignee is not None
+        and refreshed.assignee.id != previous_assignee_id
+        and refreshed.assignee.id != current_user.id
+        and refreshed.assignee.is_active
+    ):
+        due_label = format_datetime_label(refreshed.due_date)
+        if previous_assignee_id is None:
+            assign_mail = email_service.build_task_assigned_email(
+                recipient_name=refreshed.assignee.full_name,
+                task_id=str(refreshed.id),
+                task_title=refreshed.title,
+                task_description=refreshed.description,
+                assigned_by_name=current_user.full_name,
+                due_date_label=due_label,
+                workspace_name=workspace_name,
+            )
+        else:
+            assign_mail = email_service.build_task_reassigned_email(
+                recipient_name=refreshed.assignee.full_name,
+                task_id=str(refreshed.id),
+                task_title=refreshed.title,
+                task_description=refreshed.description,
+                assigned_by_name=current_user.full_name,
+                due_date_label=due_label,
+                workspace_name=workspace_name,
+            )
+        email_service.enqueue_email(
+            db,
+            recipient=refreshed.assignee.email,
+            rendered=assign_mail,
+            category="task",
+            user_id=refreshed.assignee.id,
+        )
+
+    if (
+        previous_status != TaskStatus.COMPLETED
+        and refreshed.status == TaskStatus.COMPLETED
+    ):
+        recipients: dict[UUID, User] = {}
+        for candidate in (refreshed.created_by, refreshed.assignee):
+            if (
+                candidate is not None
+                and candidate.is_active
+                and candidate.id != current_user.id
+            ):
+                recipients[candidate.id] = candidate
+        for recipient_user in recipients.values():
+            completed_mail = email_service.build_task_completed_email(
+                recipient_name=recipient_user.full_name,
+                task_id=str(refreshed.id),
+                task_title=refreshed.title,
+                completed_by_name=current_user.full_name,
+                workspace_name=workspace_name,
+            )
+            email_service.enqueue_email(
+                db,
+                recipient=recipient_user.email,
+                rendered=completed_mail,
+                category="task",
+                user_id=recipient_user.id,
+            )
+
     return serialize_task(refreshed)
 
 

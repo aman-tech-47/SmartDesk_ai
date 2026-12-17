@@ -1,5 +1,6 @@
 import {
   Archive,
+  CalendarDays,
   FolderKanban,
   Pencil,
   Plus,
@@ -154,17 +155,24 @@ export function ProjectsPage() {
             <strong>{activeWorkspace?.name}</strong>.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            setEditingProject(null);
-            setModalOpen(true);
-          }}
-        >
-          <Plus size={16} />
-          <span>New Project</span>
-        </button>
+        <div className="page-header-actions">
+          {data && (
+            <span className="text-muted-sm">
+              {data.total} project{data.total === 1 ? "" : "s"}
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setEditingProject(null);
+              setModalOpen(true);
+            }}
+          >
+            <Plus size={16} aria-hidden="true" />
+            <span>New Project</span>
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -187,7 +195,7 @@ export function ProjectsPage() {
       <div className="card filters-card">
         <div className="filters-grid">
           <div className="filter-search-wrap">
-            <Search size={15} className="search-icon" />
+            <Search size={15} className="search-icon" aria-hidden="true" />
             <input
               type="search"
               className="form-input filter-search-input"
@@ -201,27 +209,29 @@ export function ProjectsPage() {
             />
           </div>
 
-          <select
-            className="form-input"
-            aria-label="Filter projects by status"
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value as ProjectStatus | "");
-              setPage(1);
-            }}
-          >
-            <option value="">All statuses</option>
-            {PROJECT_STATUS_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          <div className="filter-selects">
+            <select
+              className="form-input"
+              aria-label="Filter projects by status"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value as ProjectStatus | "");
+                setPage(1);
+              }}
+            >
+              <option value="">All statuses</option>
+              {PROJECT_STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
           {hasFilters && (
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-secondary btn-sm filter-clear"
               onClick={() => {
                 setSearch("");
                 setStatusFilter("");
@@ -281,7 +291,10 @@ export function ProjectsPage() {
             {projects.map((project) => {
               const isBusy = busyId === project.id;
               return (
-                <article key={project.id} className="card entity-card">
+                <article
+                  key={project.id}
+                  className={`card entity-card project-card project-card-${project.status}`}
+                >
                   <div className="entity-card-top">
                     <Link
                       to={`/app/projects/${project.id}`}
@@ -303,11 +316,33 @@ export function ProjectsPage() {
 
                   <div className="entity-card-meta">
                     <span>
-                      <Users size={14} /> {project.member_count} member
+                      {project.members.length > 0 && (
+                        <span className="avatar-stack" aria-hidden="true">
+                          {project.members.slice(0, 3).map((member) => (
+                            <span
+                              key={member.user_id}
+                              className="avatar-initial"
+                              title={member.full_name}
+                            >
+                              {member.full_name
+                                .trim()
+                                .charAt(0)
+                                .toUpperCase()}
+                            </span>
+                          ))}
+                          {project.member_count > 3 && (
+                            <span className="avatar-stack-more">
+                              +{project.member_count - 3}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      <Users size={14} aria-hidden="true" />{" "}
+                      {project.member_count} member
                       {project.member_count === 1 ? "" : "s"}
                     </span>
                     <span>
-                      Due:{" "}
+                      <CalendarDays size={14} aria-hidden="true" /> Due:{" "}
                       {project.due_date
                         ? formatDateOnly(project.due_date)
                         : "No deadline"}
@@ -324,8 +359,9 @@ export function ProjectsPage() {
                     <div style={{ display: "flex", gap: 4 }}>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm"
+                        className="btn btn-ghost btn-sm row-action-btn"
                         aria-label={`Edit ${project.name}`}
+                        title="Edit project"
                         onClick={() => {
                           setEditingProject(project);
                           setModalOpen(true);
@@ -337,8 +373,9 @@ export function ProjectsPage() {
                       {project.status !== "archived" && (
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm"
+                          className="btn btn-ghost btn-sm row-action-btn"
                           aria-label={`Archive ${project.name}`}
+                          title="Archive project"
                           onClick={() => void handleArchive(project)}
                           disabled={isBusy}
                         >
@@ -347,8 +384,9 @@ export function ProjectsPage() {
                       )}
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm text-danger"
+                        className="btn btn-ghost btn-sm text-danger row-action-btn"
                         aria-label={`Delete ${project.name}`}
+                        title="Delete project"
                         onClick={() => void handleDelete(project)}
                         disabled={isBusy}
                       >

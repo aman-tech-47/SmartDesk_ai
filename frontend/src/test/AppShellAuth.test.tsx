@@ -112,6 +112,7 @@ describe("SmartDesk Phase 1 Auth + Workspace + App Shell", () => {
         full_name: "Alex Rivera",
         email: "alex@example.com",
         is_active: true,
+        is_email_verified: true,
         created_at: "2026-12-04T00:00:00Z",
       },
     });
@@ -164,5 +165,63 @@ describe("SmartDesk Phase 1 Auth + Workspace + App Shell", () => {
     await user.click(screen.getByRole("menuitem", { name: /Team Ops/i }));
 
     expect(localStorage.getItem("smartdesk_active_workspace_id")).toBe("ws-2");
+  });
+
+  it("keeps the sidebar collapse/expand toggle usable in both states", async () => {
+    vi.mocked(authApi.login).mockResolvedValueOnce({
+      access_token: "jwt-token-123",
+      token_type: "bearer",
+      user: {
+        id: "user-1",
+        full_name: "Alex Rivera",
+        email: "alex@example.com",
+        is_active: true,
+        is_email_verified: true,
+        created_at: "2026-12-04T00:00:00Z",
+      },
+    });
+    vi.mocked(workspaceApi.list).mockResolvedValueOnce([
+      {
+        id: "ws-1",
+        name: "Personal Desk",
+        owner_id: "user-1",
+        role: "owner",
+        member_count: 1,
+        created_at: "2026-12-04T00:00:00Z",
+      },
+    ]);
+
+    const user = userEvent.setup();
+
+    render(
+      <MemoryRouter initialEntries={["/login"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    await user.type(await screen.findByLabelText("Email"), "alex@example.com");
+    await user.type(screen.getByLabelText("Password"), "StrongPass123!");
+    await user.click(screen.getByRole("button", { name: "Log In" }));
+
+    await screen.findByText(/Welcome, Alex/i);
+
+    const sidebar = screen.getByRole("complementary", {
+      name: "Primary sidebar",
+    });
+    expect(sidebar).not.toHaveClass("collapsed");
+
+    const collapseBtn = screen.getByRole("button", { name: "Collapse sidebar" });
+    expect(collapseBtn).toHaveClass("sidebar-toggle");
+    await user.click(collapseBtn);
+
+    expect(sidebar).toHaveClass("collapsed");
+    const expandBtn = screen.getByRole("button", { name: "Expand sidebar" });
+    expect(expandBtn).toHaveClass("sidebar-toggle");
+    await user.click(expandBtn);
+
+    expect(sidebar).not.toHaveClass("collapsed");
+    expect(
+      screen.getByRole("button", { name: "Collapse sidebar" })
+    ).toBeInTheDocument();
   });
 });

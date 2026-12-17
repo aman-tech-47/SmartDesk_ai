@@ -14,9 +14,15 @@ from app.models.user import User
 from app.schemas.auth import (
     AuthResponse,
     ChangePasswordRequest,
+    ForgotPasswordRequest,
     LoginRequest,
+    MessageResponse,
     RegisterRequest,
+    RegisterResponse,
+    ResendVerificationRequest,
+    ResetPasswordRequest,
     UserResponse,
+    VerifyEmailRequest,
 )
 from app.services.auth_service import (
     authenticate_user,
@@ -24,22 +30,60 @@ from app.services.auth_service import (
     logout_device_session,
     refresh_user_session,
     register_user,
+    request_password_reset,
+    resend_verification_email,
+    reset_password_with_token,
+    verify_email_token,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-@router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+@router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
 def register(
     payload: RegisterRequest,
-    response: Response,
     db: Session = Depends(get_db),
-) -> AuthResponse:
-    """Register a new user, set HttpOnly refresh cookie, and return a 5-minute access token."""
-    user, access_token, raw_refresh, refresh_exp = register_user(db, payload)
-    set_refresh_cookie(response, raw_refresh, refresh_exp)
-    return AuthResponse(
-        user=UserResponse.model_validate(user), access_token=access_token
+) -> RegisterResponse:
+    """Register a new unverified user and send an email verification link."""
+    user = register_user(db, payload)
+    return RegisterResponse(
+        user=UserResponse.model_validate(user),
+        verification_required=True,
+        message="Account created. Please check your email to verify your address before logging in.",
+    )
+
+
+@router.post("/verify-email", response_model=MessageResponse)
+def verify_email(
+    payload: VerifyEmailRequest,
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Verify an account using a single-use verification token."""
+    verify_email_token(db, payload.token)
+    return MessageResponse(message="Email verified successfully. You can now log in.")
+
+
+@router.post("/resend-verification", response_model=MessageResponse)
+def resend_verification(
+    payload: ResendVerificationRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Resend an account verification email (safe generic response)."""
+    resend_verification_email(db, payload.email, client_ip=_client_ip(request))
+    return MessageResponse(
+        message="If an unverified account matches this email, a verification link has been sent."
     )
 
 
@@ -111,3 +155,28 @@ def change_password(
     res = Response(status_code=status.HTTP_204_NO_CONTENT)
     clear_refresh_cookie(res)
     return res
+
+
+@router.post("/forgot-password", response_model=MessageResponse)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Issue a password reset link without disclosing account existence."""
+    request_password_reset(db, payload.email, client_ip=_client_ip(request))
+    return MessageResponse(
+        message="If an active account matches this email, a password reset link has been sent."
+    )
+
+
+@router.post("/reset-password", response_model=MessageResponse)
+def reset_password(
+    payload: ResetPasswordRequest,
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Reset account password with a valid single-use reset token."""
+    reset_password_with_token(db, payload)
+    return MessageResponse(
+        message="Your password has been reset. You can now log in with your new password."
+    )

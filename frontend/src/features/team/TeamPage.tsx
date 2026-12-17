@@ -189,19 +189,21 @@ export function TeamPage() {
         </div>
 
         {canManage && (
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              setInviteEmail("");
-              setInviteRole("member");
-              setInviteError(null);
-              setInviteOpen(true);
-            }}
-          >
-            <UserPlus size={16} />
-            <span>Invite Member</span>
-          </button>
+          <div className="page-header-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setInviteEmail("");
+                setInviteRole("member");
+                setInviteError(null);
+                setInviteOpen(true);
+              }}
+            >
+              <UserPlus size={16} aria-hidden="true" />
+              <span>Invite Member</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -224,7 +226,12 @@ export function TeamPage() {
         <LoadingState label="Loading team members..." />
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-          <div className="card table-wrapper">
+          <div
+            className="card table-wrapper"
+            tabIndex={0}
+            role="region"
+            aria-label="Workspace members"
+          >
             <h2 className="section-heading">Members ({members.length})</h2>
             <table className="data-table">
               <thead>
@@ -243,13 +250,21 @@ export function TeamPage() {
                   const isBusy = busyId === member.user_id;
                   return (
                     <tr key={member.user_id}>
-                      <td>{member.full_name}</td>
-                      <td>{member.email}</td>
+                      <td>
+                        <span className="member-cell">
+                          <span className="avatar-initial" aria-hidden="true">
+                            {member.full_name.trim().charAt(0).toUpperCase()}
+                          </span>
+                          <span>{member.full_name}</span>
+                        </span>
+                      </td>
+                      <td>
+                        <span className="member-email">{member.email}</span>
+                      </td>
                       <td>
                         {canManage && !isOwner && !isSelf ? (
                           <select
-                            className="form-input"
-                            style={{ width: "auto", padding: "4px 8px" }}
+                            className="form-input compact-select"
                             aria-label={`Role for ${member.full_name}`}
                             value={member.role}
                             disabled={isBusy}
@@ -273,8 +288,9 @@ export function TeamPage() {
                           {!isOwner && !isSelf && (
                             <button
                               type="button"
-                              className="btn btn-ghost btn-sm text-danger"
+                              className="btn btn-ghost btn-sm text-danger row-action-btn"
                               aria-label={`Remove ${member.full_name}`}
+                              title="Remove member"
                               disabled={isBusy}
                               onClick={() => void handleRemoveMember(member)}
                             >
@@ -291,7 +307,12 @@ export function TeamPage() {
           </div>
 
           {canManage && (
-            <div className="card table-wrapper">
+            <div
+              className="card table-wrapper"
+              tabIndex={0}
+              role="region"
+              aria-label="Pending invitations"
+            >
               <div className="section-header-row">
                 <h2 className="section-heading" style={{ margin: 0 }}>
                   Pending Invitations ({invitations.length})
@@ -301,7 +322,7 @@ export function TeamPage() {
                   className="btn btn-secondary btn-sm"
                   onClick={() => setInviteOpen(true)}
                 >
-                  <Plus size={14} /> Invite Member
+                  <Plus size={14} aria-hidden="true" /> Invite Member
                 </button>
               </div>
 
@@ -330,7 +351,11 @@ export function TeamPage() {
                           <td>
                             <span className="role-badge">{inv.role}</span>
                           </td>
-                          <td>Pending</td>
+                          <td>
+                            <span className="badge badge-status-todo">
+                              Pending
+                            </span>
+                          </td>
                           <td>
                             {new Date(inv.created_at).toLocaleDateString()}
                           </td>
@@ -342,13 +367,14 @@ export function TeamPage() {
                                 onClick={() => void handleCopyInviteLink(inv)}
                                 disabled={isBusy}
                               >
-                                <Copy size={14} />
+                                <Copy size={14} aria-hidden="true" />
                                 <span>Copy Invite Link</span>
                               </button>
                               <button
                                 type="button"
-                                className="btn btn-ghost btn-sm text-danger"
+                                className="btn btn-ghost btn-sm text-danger row-action-btn"
                                 aria-label={`Revoke invitation for ${inv.email}`}
+                                title="Revoke invitation"
                                 onClick={() => void handleRevokeInvite(inv)}
                                 disabled={isBusy}
                               >
@@ -377,7 +403,7 @@ export function TeamPage() {
         <form onSubmit={handleInviteSubmit} noValidate>
           <div className="form-group">
             <label htmlFor="invite-email-input" className="form-label">
-              Email Address <span style={{ color: "var(--danger)" }}>*</span>
+              Email Address <span className="text-danger">*</span>
             </label>
             <input
               id="invite-email-input"
@@ -407,7 +433,7 @@ export function TeamPage() {
             </select>
           </div>
 
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <div className="modal-actions">
             <button
               type="button"
               className="btn btn-secondary"

@@ -2,6 +2,8 @@ import { useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { ApiError } from "../../services/apiClient";
+import { ZunoLogo } from "../../components/branding/ZunoLogo";
+import { authApi } from "../../services/authApi";
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -13,12 +15,16 @@ export function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [showForgotInfo, setShowForgotInfo] = useState(false);
+  const [verificationRequired, setVerificationRequired] = useState(false);
+  const [resendMessage, setResendMessage] = useState<string | null>(null);
+  const [resending, setResending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setResendMessage(null);
+    setVerificationRequired(false);
 
     if (!email.trim() || !password) {
       setError("Please enter both your email and password.");
@@ -30,13 +36,38 @@ export function LoginPage() {
       await login({ email: email.trim(), password });
       navigate(from, { replace: true });
     } catch (err) {
+      if (err instanceof ApiError) {
+        setError(err.message);
+        if (
+          err.status === 403 &&
+          err.message.toLowerCase().includes("verification")
+        ) {
+          setVerificationRequired(true);
+        }
+      } else {
+        setError("Unable to sign in right now.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!email.trim()) return;
+    setResendMessage(null);
+    setError(null);
+    setResending(true);
+    try {
+      const res = await authApi.resendVerification(email.trim());
+      setResendMessage(res.message);
+    } catch (err) {
       setError(
         err instanceof ApiError
           ? err.message
-          : "Unable to sign in right now."
+          : "Unable to resend verification email."
       );
     } finally {
-      setSubmitting(false);
+      setResending(false);
     }
   };
 
@@ -44,26 +75,38 @@ export function LoginPage() {
     <main className="auth-page">
       <div className="auth-card">
         <div className="auth-header">
-          <Link to="/" className="brand-mark">
-            <span className="brand-badge">S</span>
-            <span>SmartDesk</span>
+          <Link to="/" className="brand-mark" aria-label="Zuno home">
+            <ZunoLogo size={28} />
           </Link>
           <h1>Welcome back</h1>
-          <p>Sign in to open your SmartDesk workspace.</p>
+          <p>Sign in to open your Zuno workspace.</p>
         </div>
 
         {error && (
           <div className="alert alert-error" role="alert">
-            <span>{error}</span>
+            <div>
+              <span>{error}</span>
+              {verificationRequired && email.trim() && (
+                <div style={{ marginTop: 10 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handleResendVerification()}
+                    disabled={resending}
+                  >
+                    {resending
+                      ? "Sending..."
+                      : "Resend Verification Email"}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
-        {showForgotInfo && (
+        {resendMessage && (
           <div className="alert alert-info" role="status">
-            <span>
-              Self-service password reset is coming soon. Contact your
-              workspace administrator if you need help accessing your account.
-            </span>
+            <span>{resendMessage}</span>
           </div>
         )}
 
@@ -95,14 +138,13 @@ export function LoginPage() {
               <label htmlFor="login-password" className="form-label">
                 Password
               </label>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                style={{ padding: "2px 6px" }}
-                onClick={() => setShowForgotInfo((prev) => !prev)}
+              <Link
+                to="/forgot-password"
+                className="text-link"
+                style={{ fontSize: "0.875rem" }}
               >
                 Forgot Password?
-              </button>
+              </Link>
             </div>
             <input
               id="login-password"
@@ -128,7 +170,7 @@ export function LoginPage() {
 
         <div className="auth-footer-links">
           <span>
-            New to SmartDesk?{" "}
+            New to Zuno?{" "}
             <Link to="/register" className="text-link">
               Create Account
             </Link>

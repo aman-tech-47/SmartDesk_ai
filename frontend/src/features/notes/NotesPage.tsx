@@ -122,17 +122,24 @@ export function NotesPage() {
             <strong>{activeWorkspace?.name}</strong>.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            setEditingNote(null);
-            setModalOpen(true);
-          }}
-        >
-          <Plus size={16} />
-          <span>New Note</span>
-        </button>
+        <div className="page-header-actions">
+          {data && (
+            <span className="text-muted-sm">
+              {data.total} note{data.total === 1 ? "" : "s"}
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setEditingNote(null);
+              setModalOpen(true);
+            }}
+          >
+            <Plus size={16} aria-hidden="true" />
+            <span>New Note</span>
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -155,7 +162,7 @@ export function NotesPage() {
       <div className="card filters-card">
         <div className="filters-grid">
           <div className="filter-search-wrap">
-            <Search size={15} className="search-icon" />
+            <Search size={15} className="search-icon" aria-hidden="true" />
             <input
               type="search"
               className="form-input filter-search-input"
@@ -169,44 +176,46 @@ export function NotesPage() {
             />
           </div>
 
-          <select
-            className="form-input"
-            aria-label="Filter notes by project"
-            value={projectFilter}
-            onChange={(e) => {
-              setProjectFilter(e.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">All projects</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          <div className="filter-selects">
+            <select
+              className="form-input"
+              aria-label="Filter notes by project"
+              value={projectFilter}
+              onChange={(e) => {
+                setProjectFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All projects</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
 
-          <select
-            className="form-input"
-            aria-label="Filter notes by event"
-            value={eventFilter}
-            onChange={(e) => {
-              setEventFilter(e.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">All events</option>
-            {events.map((ev) => (
-              <option key={ev.id} value={ev.id}>
-                {ev.title}
-              </option>
-            ))}
-          </select>
+            <select
+              className="form-input"
+              aria-label="Filter notes by event"
+              value={eventFilter}
+              onChange={(e) => {
+                setEventFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All events</option>
+              {events.map((ev) => (
+                <option key={ev.id} value={ev.id}>
+                  {ev.title}
+                </option>
+              ))}
+            </select>
+          </div>
 
           {hasFilters && (
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-secondary btn-sm filter-clear"
               onClick={() => {
                 setSearch("");
                 setProjectFilter("");
@@ -269,7 +278,10 @@ export function NotesPage() {
               const isBusy = busyId === note.id;
               return (
                 <article key={note.id} className="card entity-card">
-                  <div className="entity-card-top">
+                  <div className="note-card-top">
+                    <span className="entity-icon" aria-hidden="true">
+                      <FileText size={16} />
+                    </span>
                     <Link
                       to={`/app/notes/${note.id}`}
                       className="entity-card-title"
@@ -320,8 +332,9 @@ export function NotesPage() {
                     <div style={{ display: "flex", gap: 4 }}>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm"
+                        className="btn btn-ghost btn-sm row-action-btn"
                         aria-label={`Edit ${note.title}`}
+                        title="Edit note"
                         onClick={() => {
                           setEditingNote(note);
                           setModalOpen(true);
@@ -332,8 +345,9 @@ export function NotesPage() {
                       </button>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-sm text-danger"
+                        className="btn btn-ghost btn-sm text-danger row-action-btn"
                         aria-label={`Delete ${note.title}`}
+                        title="Delete note"
                         onClick={() => void handleDelete(note)}
                         disabled={isBusy}
                       >
