@@ -11,9 +11,11 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { usePermissionErrorHandler, usePermissions } from "../../app/permissions";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
+import { ReadOnlyNotice } from "../../components/ui/PermissionNotice";
 import { ProgressBar } from "../../components/ui/ProgressBar";
 import { projectApi } from "../../services/projectApi";
 import { workspaceApi } from "../../services/workspaceApi";
@@ -34,6 +36,13 @@ const PAGE_SIZE = 9;
 
 export function ProjectsPage() {
   const { activeWorkspace } = useWorkspace();
+  const {
+    canCreateResources,
+    canEditResources,
+    canDeleteResources,
+    canWriteResources,
+  } = usePermissions();
+  const permissionError = usePermissionErrorHandler();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [search, setSearch] = useState("");
@@ -52,13 +61,15 @@ export function ProjectsPage() {
 
   useEffect(() => {
     if (searchParams.get("new") === "1") {
-      setEditingProject(null);
-      setModalOpen(true);
+      if (canCreateResources) {
+        setEditingProject(null);
+        setModalOpen(true);
+      }
       const next = new URLSearchParams(searchParams);
       next.delete("new");
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, canCreateResources]);
 
   const loadMembers = useCallback(async () => {
     if (!activeWorkspace) return;
@@ -102,6 +113,7 @@ export function ProjectsPage() {
   }, [loadProjects]);
 
   const handleArchive = async (project: Project) => {
+    if (!canEditResources) return;
     setBusyId(project.id);
     setError(null);
     setFeedback(null);
@@ -110,15 +122,14 @@ export function ProjectsPage() {
       setFeedback(`Archived project "${project.name}".`);
       await loadProjects();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not archive project."
-      );
+      setError(permissionError(err, "Could not archive project."));
     } finally {
       setBusyId(null);
     }
   };
 
   const handleDelete = async (project: Project) => {
+    if (!canDeleteResources) return;
     const linkedNote =
       project.total_tasks > 0
         ? ` Its ${project.total_tasks} linked task(s) will be kept in My Tasks and unlinked.`
@@ -134,9 +145,7 @@ export function ProjectsPage() {
       setFeedback(`Deleted project "${project.name}".`);
       await loadProjects();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not delete project."
-      );
+      setError(permissionError(err, "Could not delete project."));
     } finally {
       setBusyId(null);
     }
@@ -161,17 +170,19 @@ export function ProjectsPage() {
               {data.total} project{data.total === 1 ? "" : "s"}
             </span>
           )}
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              setEditingProject(null);
-              setModalOpen(true);
-            }}
-          >
-            <Plus size={16} aria-hidden="true" />
-            <span>New Project</span>
-          </button>
+          {canCreateResources && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setEditingProject(null);
+                setModalOpen(true);
+              }}
+            >
+              <Plus size={16} aria-hidden="true" />
+              <span>New Project</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -191,6 +202,7 @@ export function ProjectsPage() {
       {error && (
         <ErrorAlert message={error} onRetry={() => void loadProjects()} />
       )}
+      {!canWriteResources && activeWorkspace && <ReadOnlyNotice />}
 
       <div className="card filters-card">
         <div className="filters-grid">
@@ -272,16 +284,18 @@ export function ProjectsPage() {
             title="No projects yet"
             description="Create a project to organize related tasks, deadlines, and participating team members."
             action={
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  setEditingProject(null);
-                  setModalOpen(true);
-                }}
-              >
-                Create Project
-              </button>
+              canCreateResources ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setEditingProject(null);
+                    setModalOpen(true);
+                  }}
+                >
+                  Create Project
+                </button>
+              ) : undefined
             }
           />
         )
@@ -357,41 +371,47 @@ export function ProjectsPage() {
                       Open
                     </Link>
                     <div style={{ display: "flex", gap: 4 }}>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm row-action-btn"
-                        aria-label={`Edit ${project.name}`}
-                        title="Edit project"
-                        onClick={() => {
-                          setEditingProject(project);
-                          setModalOpen(true);
-                        }}
-                        disabled={isBusy}
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      {project.status !== "archived" && (
+                      {canEditResources && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm row-action-btn"
+                            aria-label={`Edit ${project.name}`}
+                            title="Edit project"
+                            onClick={() => {
+                              setEditingProject(project);
+                              setModalOpen(true);
+                            }}
+                            disabled={isBusy}
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          {project.status !== "archived" && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm row-action-btn"
+                              aria-label={`Archive ${project.name}`}
+                              title="Archive project"
+                              onClick={() => void handleArchive(project)}
+                              disabled={isBusy}
+                            >
+                              <Archive size={15} />
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {canDeleteResources && (
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm row-action-btn"
-                          aria-label={`Archive ${project.name}`}
-                          title="Archive project"
-                          onClick={() => void handleArchive(project)}
+                          className="btn btn-ghost btn-sm text-danger row-action-btn"
+                          aria-label={`Delete ${project.name}`}
+                          title="Delete project"
+                          onClick={() => void handleDelete(project)}
                           disabled={isBusy}
                         >
-                          <Archive size={15} />
+                          <Trash2 size={15} />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm text-danger row-action-btn"
-                        aria-label={`Delete ${project.name}`}
-                        title="Delete project"
-                        onClick={() => void handleDelete(project)}
-                        disabled={isBusy}
-                      >
-                        <Trash2 size={15} />
-                      </button>
                     </div>
                   </div>
                 </article>

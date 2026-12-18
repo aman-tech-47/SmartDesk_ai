@@ -49,6 +49,13 @@ This roadmap tracks the Zuno modernization phases. Historical functional phase p
 - Verified backend tests, frontend tests, frontend production build, and Alembic upgrade/downgrade/re-upgrade checks.
 - Full details: `docs/RBAC_BACKEND.md`.
 
+## RBAC Frontend — Phase 4 Frontend RBAC
+
+- **Status:** Complete in the working tree on `feature/frontend-rbac`; pending user review and merge.
+- Added frontend support for four workspace roles, centralized permission checks, Viewer invitations, role-aware resource controls, and ownership transfer UI.
+- Verified frontend tests (`52 passed`), backend tests (`52 passed`), frontend production build, and `git diff --check`.
+- Full details: `docs/RBAC_FRONTEND.md`.
+
 ## Phase 3 Onward — Pending
 
 - **Status:** Pending

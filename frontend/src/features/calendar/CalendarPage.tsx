@@ -9,9 +9,11 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { usePermissions } from "../../app/permissions";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
+import { ReadOnlyNotice } from "../../components/ui/PermissionNotice";
 import { calendarApi } from "../../services/calendarApi";
 import type { CalendarItem } from "../../types/api";
 import { EventFormModal } from "../events/EventFormModal";
@@ -75,6 +77,7 @@ function formatTimeLabel(iso: string, timezone?: string): string {
 
 export function CalendarPage() {
   const { activeWorkspace } = useWorkspace();
+  const { canCreateResources, canWriteResources } = usePermissions();
   const [searchParams] = useSearchParams();
 
   const initialDate = useMemo(
@@ -241,26 +244,28 @@ export function CalendarPage() {
           </p>
         </div>
 
-        <div className="page-header-actions">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setCreateEventOpen(true)}
-            disabled={!activeWorkspace}
-          >
-            <Plus size={15} aria-hidden="true" />
-            <span>New Event</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setCreateTaskOpen(true)}
-            disabled={!activeWorkspace}
-          >
-            <Plus size={15} aria-hidden="true" />
-            <span>New Task</span>
-          </button>
-        </div>
+        {canCreateResources && (
+          <div className="page-header-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setCreateEventOpen(true)}
+              disabled={!activeWorkspace}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>New Event</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setCreateTaskOpen(true)}
+              disabled={!activeWorkspace}
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>New Task</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="card calendar-toolbar">
@@ -311,6 +316,7 @@ export function CalendarPage() {
       {error && (
         <ErrorAlert message={error} onRetry={() => void loadCalendar()} />
       )}
+      {!canWriteResources && activeWorkspace && <ReadOnlyNotice />}
 
       {loading ? (
         <LoadingState label="Loading calendar..." />
@@ -321,22 +327,24 @@ export function CalendarPage() {
             title="Nothing scheduled in this period"
             description="Add a task with a due date or schedule an event to see it on the calendar."
             action={
-              <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setCreateEventOpen(true)}
-                >
-                  New Event
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => setCreateTaskOpen(true)}
-                >
-                  New Task
-                </button>
-              </div>
+              canCreateResources ? (
+                <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setCreateEventOpen(true)}
+                  >
+                    New Event
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => setCreateTaskOpen(true)}
+                  >
+                    New Task
+                  </button>
+                </div>
+              ) : undefined
             }
           />
         ) : (
@@ -464,22 +472,24 @@ export function CalendarPage() {
                   }
                 )}
               </h2>
-              <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setCreateTaskOpen(true)}
-                >
-                  + Task
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setCreateEventOpen(true)}
-                >
-                  + Event
-                </button>
-              </div>
+              {canCreateResources && (
+                <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setCreateTaskOpen(true)}
+                  >
+                    + Task
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setCreateEventOpen(true)}
+                  >
+                    + Event
+                  </button>
+                </div>
+              )}
             </div>
 
             {selectedDayItems.length === 0 ? (
@@ -541,7 +551,7 @@ export function CalendarPage() {
         </div>
       )}
 
-      {activeWorkspace && (
+      {activeWorkspace && canCreateResources && (
         <>
           <TaskFormModal
             isOpen={createTaskOpen}

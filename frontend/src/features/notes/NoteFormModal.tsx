@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { usePermissions } from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { Modal } from "../../components/ui/Modal";
 import { ApiError } from "../../services/apiClient";
@@ -31,6 +32,8 @@ export function NoteFormModal({
   onSaved,
 }: NoteFormModalProps) {
   const isEdit = Boolean(note);
+  const { canCreateResources, canEditResources } = usePermissions();
+  const canSave = isEdit ? canEditResources : canCreateResources;
 
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
@@ -113,6 +116,10 @@ export function NoteFormModal({
     e.preventDefault();
     setTitleError(null);
     setSubmitError(null);
+    if (!canSave) {
+      setSubmitError("You do not have permission to save notes in this workspace.");
+      return;
+    }
 
     const cleanedTitle = title.trim();
     if (!cleanedTitle) {
@@ -151,6 +158,8 @@ export function NoteFormModal({
       setSubmitting(false);
     }
   };
+
+  if (!isOpen || !canSave) return null;
 
   return (
     <Modal

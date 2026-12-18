@@ -31,6 +31,7 @@ import {
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { usePermissions } from "../../app/permissions";
 import { getNotificationRoute } from "../../features/notifications/NotificationsPage";
 import { ZunoLogo } from "../branding/ZunoLogo";
 import { ApiError } from "../../services/apiClient";
@@ -116,6 +117,7 @@ export function AppShell() {
     createWorkspace,
     reloadWorkspaces,
   } = useWorkspace();
+  const { canCreateResources } = usePermissions();
   const navigate = useNavigate();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -419,9 +421,6 @@ export function AppShell() {
     .charAt(0)
     .toUpperCase();
 
-  const canManageWorkspace =
-    activeWorkspace?.role === "owner" || activeWorkspace?.role === "admin";
-
   return (
     <div className="app-shell">
       <a href="#main-content" className="skip-link">
@@ -615,6 +614,7 @@ export function AppShell() {
           <div className="topbar-right">
             <ThemeToggle />
 
+            {canCreateResources && (
             <div className="dropdown-wrapper">
               <button
                 type="button"
@@ -686,6 +686,7 @@ export function AppShell() {
                 </div>
               )}
             </div>
+            )}
 
             <div className="dropdown-wrapper">
               <button
@@ -822,20 +823,18 @@ export function AppShell() {
                     <span>My Profile</span>
                     <UserIcon size={15} aria-hidden="true" />
                   </button>
-                  {canManageWorkspace && (
-                    <button
-                      type="button"
-                      className="dropdown-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setProfileMenuOpen(false);
-                        navigate("/app/settings");
-                      }}
-                    >
-                      <span>Workspace Settings</span>
-                      <Settings size={15} aria-hidden="true" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      navigate("/app/settings");
+                    }}
+                  >
+                    <span>Workspace Settings</span>
+                    <Settings size={15} aria-hidden="true" />
+                  </button>
                   <div className="dropdown-divider" />
                   <button
                     type="button"

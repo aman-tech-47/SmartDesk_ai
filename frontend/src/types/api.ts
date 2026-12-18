@@ -1,4 +1,5 @@
 export type WorkspaceRole = "owner" | "admin" | "member" | "viewer";
+export type AssignableWorkspaceRole = Exclude<WorkspaceRole, "owner">;
 
 export type TaskStatus = "todo" | "in_progress" | "blocked" | "completed";
 export type TaskPriority = "low" | "medium" | "high";

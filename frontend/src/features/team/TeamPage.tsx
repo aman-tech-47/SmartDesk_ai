@@ -1,17 +1,35 @@
-import { Copy, Plus, Trash2, UserPlus } from "lucide-react";
+import { ArrowRightLeft, Copy, Plus, Trash2, UserPlus } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "../../app/AuthContext";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import {
+  ASSIGNABLE_ROLES,
+  ROLE_LABELS,
+  usePermissionErrorHandler,
+  usePermissions,
+} from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
 import { Modal } from "../../components/ui/Modal";
 import { ApiError } from "../../services/apiClient";
 import { workspaceApi } from "../../services/workspaceApi";
-import type { WorkspaceInvitation, WorkspaceMember } from "../../types/api";
+import type {
+  AssignableWorkspaceRole,
+  WorkspaceInvitation,
+  WorkspaceMember,
+} from "../../types/api";
 
 export function TeamPage() {
   const { user } = useAuth();
   const { activeWorkspace, reloadWorkspaces } = useWorkspace();
+  const {
+    canInviteMembers,
+    canManageMembers,
+    canManageRoles,
+    canTransferOwnership,
+    canManageMember,
+  } = usePermissions();
+  const permissionError = usePermissionErrorHandler();
 
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [invitations, setInvitations] = useState<WorkspaceInvitation[]>([]);
@@ -22,12 +40,20 @@ export function TeamPage() {
 
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<"member" | "admin">("member");
+  const [inviteRole, setInviteRole] = useState<AssignableWorkspaceRole>("member");
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
 
-  const canManage =
-    activeWorkspace?.role === "owner" || activeWorkspace?.role === "admin";
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferTargetId, setTransferTargetId] = useState("");
+  const [transferConfirm, setTransferConfirm] = useState("");
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const [transferring, setTransferring] = useState(false);
+
+  const canManageAnyMember = canManageRoles || canManageMembers;
+  const transferCandidates = members.filter(
+    (member) => member.role !== "owner" && member.user_id !== user?.id
+  );
 
   const loadTeam = useCallback(async () => {
     if (!activeWorkspace) return;
@@ -36,10 +62,7 @@ export function TeamPage() {
     try {
       const memberList = await workspaceApi.listMembers(activeWorkspace.id);
       setMembers(memberList);
-      if (
-        activeWorkspace.role === "owner" ||
-        activeWorkspace.role === "admin"
-      ) {
+      if (canInviteMembers) {
         const inviteList = await workspaceApi.listInvitations(
           activeWorkspace.id
         );
@@ -54,20 +77,44 @@ export function TeamPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace]);
+  }, [activeWorkspace, canInviteMembers]);
 
   useEffect(() => {
     void loadTeam();
   }, [loadTeam]);
 
+  const refreshAfterAccessOrMissingError = useCallback(
+    async (err: unknown) => {
+      if (
+        err instanceof ApiError &&
+        (err.status === 403 || err.status === 404)
+      ) {
+        await loadTeam();
+      }
+    },
+    [loadTeam]
+  );
+
+  const openInviteModal = () => {
+    if (!canInviteMembers) return;
+    setInviteEmail("");
+    setInviteRole("member");
+    setInviteError(null);
+    setInviteOpen(true);
+  };
+
   const handleInviteSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!activeWorkspace) return;
+    if (!activeWorkspace || !canInviteMembers) return;
     setInviteError(null);
 
     const cleanedEmail = inviteEmail.trim().toLowerCase();
     if (!cleanedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
       setInviteError("Enter a valid email address.");
+      return;
+    }
+    if (!ASSIGNABLE_ROLES.includes(inviteRole)) {
+      setInviteError("Select a valid invitation role.");
       return;
     }
 
@@ -82,13 +129,12 @@ export function TeamPage() {
       setInviteRole("member");
       setInviteOpen(false);
       setFeedback(
-        `Invitation created for ${created.email}. Share the invite link below.`
+        `Invitation created for ${created.email} as ${ROLE_LABELS[created.role]}. Share the invite link below.`
       );
       await loadTeam();
     } catch (err) {
-      setInviteError(
-        err instanceof ApiError ? err.message : "Could not create invitation."
-      );
+      setInviteError(permissionError(err, "Could not create invitation."));
+      await refreshAfterAccessOrMissingError(err);
     } finally {
       setInviting(false);
     }
@@ -105,7 +151,7 @@ export function TeamPage() {
   };
 
   const handleRevokeInvite = async (inv: WorkspaceInvitation) => {
-    if (!activeWorkspace) return;
+    if (!activeWorkspace || !canInviteMembers) return;
     if (!window.confirm(`Revoke pending invitation for ${inv.email}?`)) return;
     setBusyId(inv.id);
     setError(null);
@@ -115,9 +161,9 @@ export function TeamPage() {
       setFeedback(`Revoked invitation for ${inv.email}.`);
       await loadTeam();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not revoke invitation."
-      );
+      const message = permissionError(err, "Could not revoke invitation.");
+      await refreshAfterAccessOrMissingError(err);
+      setError(message);
     } finally {
       setBusyId(null);
     }
@@ -125,12 +171,21 @@ export function TeamPage() {
 
   const handleRoleChange = async (
     member: WorkspaceMember,
-    newRole: "admin" | "member"
+    newRole: AssignableWorkspaceRole
   ) => {
-    if (!activeWorkspace) return;
+    if (
+      !activeWorkspace ||
+      !canManageRoles ||
+      !canManageMember(member, user?.id) ||
+      member.role === newRole
+    ) {
+      return;
+    }
     if (
       !window.confirm(
-        `Change ${member.full_name}'s role to ${newRole}?`
+        `Change ${member.full_name}'s role from ${
+          ROLE_LABELS[member.role]
+        } to ${ROLE_LABELS[newRole]}?`
       )
     ) {
       return;
@@ -144,17 +199,27 @@ export function TeamPage() {
         member.user_id,
         newRole
       );
-      setFeedback(`Updated ${member.full_name}'s role to ${newRole}.`);
+      setFeedback(
+        `Updated ${member.full_name}'s role to ${ROLE_LABELS[newRole]}.`
+      );
       await loadTeam();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update role.");
+      const message = permissionError(err, "Could not update role.");
+      await refreshAfterAccessOrMissingError(err);
+      setError(message);
     } finally {
       setBusyId(null);
     }
   };
 
   const handleRemoveMember = async (member: WorkspaceMember) => {
-    if (!activeWorkspace) return;
+    if (
+      !activeWorkspace ||
+      !canManageMembers ||
+      !canManageMember(member, user?.id)
+    ) {
+      return;
+    }
     if (
       !window.confirm(
         `Remove ${member.full_name} from ${activeWorkspace.name}? Their past tasks, notes, and activity in this workspace will remain.`
@@ -170,11 +235,55 @@ export function TeamPage() {
       setFeedback(`Removed ${member.full_name} from the workspace.`);
       await Promise.all([loadTeam(), reloadWorkspaces()]);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not remove member."
-      );
+      const message = permissionError(err, "Could not remove member.");
+      await refreshAfterAccessOrMissingError(err);
+      setError(message);
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const openTransferModal = () => {
+    if (!canTransferOwnership) return;
+    setTransferTargetId("");
+    setTransferConfirm("");
+    setTransferError(null);
+    setTransferOpen(true);
+  };
+
+  const handleTransferSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeWorkspace || !canTransferOwnership) return;
+    setTransferError(null);
+
+    const target = members.find(
+      (member) => member.user_id === transferTargetId
+    );
+    if (!target || target.role === "owner" || target.user_id === user?.id) {
+      setTransferError("Select an eligible workspace member.");
+      return;
+    }
+    if (transferConfirm.trim() !== activeWorkspace.name) {
+      setTransferError(
+        `Type "${activeWorkspace.name}" exactly to confirm ownership transfer.`
+      );
+      return;
+    }
+
+    setTransferring(true);
+    try {
+      await workspaceApi.transferOwnership(activeWorkspace.id, target.user_id);
+      setTransferOpen(false);
+      setFeedback(
+        `Ownership transferred to ${target.full_name}. You are now an admin.`
+      );
+      await Promise.all([reloadWorkspaces(), loadTeam()]);
+    } catch (err) {
+      const message = permissionError(err, "Could not transfer ownership.");
+      await refreshAfterAccessOrMissingError(err);
+      setTransferError(message);
+    } finally {
+      setTransferring(false);
     }
   };
 
@@ -188,21 +297,28 @@ export function TeamPage() {
           </p>
         </div>
 
-        {canManage && (
+        {(canInviteMembers || canTransferOwnership) && (
           <div className="page-header-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => {
-                setInviteEmail("");
-                setInviteRole("member");
-                setInviteError(null);
-                setInviteOpen(true);
-              }}
-            >
-              <UserPlus size={16} aria-hidden="true" />
-              <span>Invite Member</span>
-            </button>
+            {canTransferOwnership && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={openTransferModal}
+              >
+                <ArrowRightLeft size={16} aria-hidden="true" />
+                <span>Transfer Ownership</span>
+              </button>
+            )}
+            {canInviteMembers && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={openInviteModal}
+              >
+                <UserPlus size={16} aria-hidden="true" />
+                <span>Invite Member</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -217,6 +333,15 @@ export function TeamPage() {
           >
             Dismiss
           </button>
+        </div>
+      )}
+
+      {!canInviteMembers && activeWorkspace && (
+        <div className="alert alert-info" role="status">
+          <span>
+            You can view workspace members. Only owners and admins can invite or
+            manage members.
+          </span>
         </div>
       )}
 
@@ -240,14 +365,18 @@ export function TeamPage() {
                   <th>Email</th>
                   <th>Role</th>
                   <th>Joined</th>
-                  {canManage && <th style={{ textAlign: "right" }}>Actions</th>}
+                  {canManageAnyMember && (
+                    <th style={{ textAlign: "right" }}>Actions</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
                 {members.map((member) => {
-                  const isOwner = member.role === "owner";
-                  const isSelf = member.user_id === user?.id;
                   const isBusy = busyId === member.user_id;
+                  const canManageThisMember = canManageMember(
+                    member,
+                    user?.id
+                  );
                   return (
                     <tr key={member.user_id}>
                       <td>
@@ -262,7 +391,7 @@ export function TeamPage() {
                         <span className="member-email">{member.email}</span>
                       </td>
                       <td>
-                        {canManage && !isOwner && !isSelf ? (
+                        {canManageRoles && canManageThisMember ? (
                           <select
                             className="form-input compact-select"
                             aria-label={`Role for ${member.full_name}`}
@@ -271,21 +400,24 @@ export function TeamPage() {
                             onChange={(e) =>
                               void handleRoleChange(
                                 member,
-                                e.target.value as "admin" | "member"
+                                e.target.value as AssignableWorkspaceRole
                               )
                             }
                           >
-                            <option value="member">member</option>
-                            <option value="admin">admin</option>
+                            {ASSIGNABLE_ROLES.map((roleOption) => (
+                              <option key={roleOption} value={roleOption}>
+                                {ROLE_LABELS[roleOption]}
+                              </option>
+                            ))}
                           </select>
                         ) : (
                           <span className="role-badge">{member.role}</span>
                         )}
                       </td>
                       <td>{new Date(member.joined_at).toLocaleDateString()}</td>
-                      {canManage && (
+                      {canManageAnyMember && (
                         <td style={{ textAlign: "right" }}>
-                          {!isOwner && !isSelf && (
+                          {canManageMembers && canManageThisMember && (
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm text-danger row-action-btn"
@@ -306,7 +438,7 @@ export function TeamPage() {
             </table>
           </div>
 
-          {canManage && (
+          {canInviteMembers && (
             <div
               className="card table-wrapper"
               tabIndex={0}
@@ -320,7 +452,7 @@ export function TeamPage() {
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => setInviteOpen(true)}
+                  onClick={openInviteModal}
                 >
                   <Plus size={14} aria-hidden="true" /> Invite Member
                 </button>
@@ -425,11 +557,14 @@ export function TeamPage() {
               className="form-input"
               value={inviteRole}
               onChange={(e) =>
-                setInviteRole(e.target.value as "member" | "admin")
+                setInviteRole(e.target.value as AssignableWorkspaceRole)
               }
             >
-              <option value="member">Member</option>
-              <option value="admin">Admin</option>
+              {ASSIGNABLE_ROLES.map((roleOption) => (
+                <option key={roleOption} value={roleOption}>
+                  {ROLE_LABELS[roleOption]}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -452,6 +587,93 @@ export function TeamPage() {
           </div>
         </form>
       </Modal>
+
+      {activeWorkspace && canTransferOwnership && (
+        <Modal
+          title="Transfer Workspace Ownership"
+          isOpen={transferOpen}
+          isDirty={Boolean(transferTargetId || transferConfirm)}
+          onClose={() => setTransferOpen(false)}
+        >
+          {transferError && <ErrorAlert message={transferError} />}
+          <div className="alert alert-info" role="note">
+            <span>
+              Transferring ownership makes the selected member the workspace
+              owner. The new owner gets full control, including workspace
+              settings, member management, ownership transfer, and workspace
+              deletion. You will become an Admin and lose owner-only controls.
+              The new owner must transfer ownership back to reverse this.
+            </span>
+          </div>
+          {transferCandidates.length === 0 ? (
+            <p className="text-muted-sm">
+              There are no other workspace members eligible to receive
+              ownership. Invite a member first.
+            </p>
+          ) : (
+            <form onSubmit={handleTransferSubmit} noValidate>
+              <div className="form-group">
+                <label htmlFor="transfer-owner-select" className="form-label">
+                  New Owner
+                </label>
+                <select
+                  id="transfer-owner-select"
+                  className="form-input"
+                  value={transferTargetId}
+                  onChange={(e) => setTransferTargetId(e.target.value)}
+                  required
+                >
+                  <option value="">Select a workspace member</option>
+                  {transferCandidates.map((member) => (
+                    <option key={member.user_id} value={member.user_id}>
+                      {member.full_name} ({member.email}) —{" "}
+                      {ROLE_LABELS[member.role]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="transfer-confirm-input" className="form-label">
+                  Type <strong>{activeWorkspace.name}</strong> to confirm
+                  ownership transfer
+                </label>
+                <input
+                  id="transfer-confirm-input"
+                  type="text"
+                  className="form-input"
+                  value={transferConfirm}
+                  onChange={(e) => setTransferConfirm(e.target.value)}
+                  placeholder={activeWorkspace.name}
+                  required
+                />
+              </div>
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setTransferOpen(false)}
+                  disabled={transferring}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-danger"
+                  disabled={
+                    transferring ||
+                    !transferTargetId ||
+                    transferConfirm.trim() !== activeWorkspace.name
+                  }
+                >
+                  {transferring ? "Transferring..." : "Transfer Ownership"}
+                </button>
+              </div>
+            </form>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }

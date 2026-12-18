@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { usePermissions } from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { Modal } from "../../components/ui/Modal";
 import { ApiError } from "../../services/apiClient";
@@ -31,6 +32,8 @@ export function ProjectFormModal({
   onSaved,
 }: ProjectFormModalProps) {
   const isEdit = Boolean(project);
+  const { canCreateResources, canEditResources } = usePermissions();
+  const canSave = isEdit ? canEditResources : canCreateResources;
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -112,6 +115,10 @@ export function ProjectFormModal({
     setNameError(null);
     setDateError(null);
     setSubmitError(null);
+    if (!canSave) {
+      setSubmitError("You do not have permission to save projects in this workspace.");
+      return;
+    }
 
     const cleanedName = name.trim();
     if (!cleanedName) {
@@ -157,6 +164,8 @@ export function ProjectFormModal({
       setSubmitting(false);
     }
   };
+
+  if (!isOpen || !canSave) return null;
 
   return (
     <Modal

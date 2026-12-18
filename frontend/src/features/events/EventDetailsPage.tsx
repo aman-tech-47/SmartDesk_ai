@@ -2,9 +2,11 @@ import { ArrowLeft, Calendar, FileText, Pencil, Plus, Trash2 } from "lucide-reac
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { usePermissionErrorHandler, usePermissions } from "../../app/permissions";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
+import { ReadOnlyNotice } from "../../components/ui/PermissionNotice";
 import { ProgressBar } from "../../components/ui/ProgressBar";
 import { ApiError } from "../../services/apiClient";
 import { eventApi } from "../../services/eventApi";
@@ -30,6 +32,13 @@ export function EventDetailsPage() {
   const { eventId } = useParams<{ eventId: string }>();
   const navigate = useNavigate();
   const { activeWorkspace } = useWorkspace();
+  const {
+    canCreateResources,
+    canEditResources,
+    canDeleteResources,
+    canWriteResources,
+  } = usePermissions();
+  const permissionError = usePermissionErrorHandler();
 
   const [event, setEvent] = useState<WorkspaceEventDetail | null>(null);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
@@ -83,6 +92,7 @@ export function EventDetailsPage() {
   }, [event?.workspace_id, activeWorkspace?.id]);
 
   const handleTogglePrepTask = async (task: Task) => {
+    if (!canEditResources) return;
     setSaving(true);
     setError(null);
     setFeedback(null);
@@ -97,14 +107,14 @@ export function EventDetailsPage() {
       );
       await loadEvent();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update task.");
+      setError(permissionError(err, "Could not update task."));
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!event) return;
+    if (!event || !canDeleteResources) return;
     const linkedNote =
       event.total_tasks > 0
         ? ` Its ${event.total_tasks} linked preparation task(s) will be kept in My Tasks and unlinked.`
@@ -117,7 +127,7 @@ export function EventDetailsPage() {
       await eventApi.remove(event.id);
       navigate("/app/events", { replace: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete event.");
+      setError(permissionError(err, "Could not delete event."));
       setSaving(false);
     }
   };
@@ -180,24 +190,28 @@ export function EventDetailsPage() {
         </div>
 
         <div className="page-header-actions">
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setAddTaskOpen(true)}
-            disabled={saving}
-          >
-            <Plus size={16} aria-hidden="true" />
-            <span>Add Preparation Task</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setAddNoteOpen(true)}
-            disabled={saving}
-          >
-            <FileText size={15} aria-hidden="true" />
-            <span>Add Note</span>
-          </button>
+          {canCreateResources && (
+            <>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setAddTaskOpen(true)}
+                disabled={saving}
+              >
+                <Plus size={16} aria-hidden="true" />
+                <span>Add Preparation Task</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setAddNoteOpen(true)}
+                disabled={saving}
+              >
+                <FileText size={15} aria-hidden="true" />
+                <span>Add Note</span>
+              </button>
+            </>
+          )}
           <Link
             to={`/app/calendar?date=${event.starts_at.slice(0, 10)}`}
             className="btn btn-secondary"
@@ -205,24 +219,28 @@ export function EventDetailsPage() {
             <Calendar size={15} aria-hidden="true" />
             <span>Open Calendar</span>
           </Link>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setEditEventOpen(true)}
-            disabled={saving}
-          >
-            <Pencil size={15} aria-hidden="true" />
-            <span>Edit Event</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={() => void handleDelete()}
-            disabled={saving}
-          >
-            <Trash2 size={15} aria-hidden="true" />
-            <span>Delete Event</span>
-          </button>
+          {canEditResources && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setEditEventOpen(true)}
+              disabled={saving}
+            >
+              <Pencil size={15} aria-hidden="true" />
+              <span>Edit Event</span>
+            </button>
+          )}
+          {canDeleteResources && (
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => void handleDelete()}
+              disabled={saving}
+            >
+              <Trash2 size={15} aria-hidden="true" />
+              <span>Delete Event</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -240,6 +258,7 @@ export function EventDetailsPage() {
       )}
 
       {error && <ErrorAlert message={error} />}
+      {!canWriteResources && activeWorkspace && <ReadOnlyNotice />}
 
       <div className="task-detail-grid">
         <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
@@ -259,13 +278,15 @@ export function EventDetailsPage() {
               <h2 className="section-heading" style={{ margin: 0 }}>
                 Preparation Checklist
               </h2>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setAddTaskOpen(true)}
-              >
-                <Plus size={14} aria-hidden="true" /> Add Task
-              </button>
+              {canCreateResources && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setAddTaskOpen(true)}
+                >
+                  <Plus size={14} aria-hidden="true" /> Add Task
+                </button>
+              )}
             </div>
 
             {event.tasks.length === 0 ? (
@@ -273,13 +294,15 @@ export function EventDetailsPage() {
                 title="No preparation tasks yet"
                 description="Add preparation tasks with owners and deadlines to track event readiness."
                 action={
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => setAddTaskOpen(true)}
-                  >
-                    Add Preparation Task
-                  </button>
+                  canCreateResources ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => setAddTaskOpen(true)}
+                    >
+                      Add Preparation Task
+                    </button>
+                  ) : undefined
                 }
               />
             ) : (
@@ -298,7 +321,7 @@ export function EventDetailsPage() {
                         <input
                           type="checkbox"
                           checked={isCompleted}
-                          disabled={saving}
+                          disabled={saving || !canEditResources}
                           onChange={() => void handleTogglePrepTask(task)}
                           aria-label={`Mark ${task.title} as ${
                             isCompleted ? "incomplete" : "complete"
@@ -392,39 +415,45 @@ export function EventDetailsPage() {
         </div>
       </div>
 
-      <EventFormModal
-        isOpen={editEventOpen}
-        workspaceId={event.workspace_id}
-        event={event}
-        members={members}
-        onClose={() => setEditEventOpen(false)}
-        onSaved={() => {
-          setFeedback("Event updated.");
-          void loadEvent();
-        }}
-      />
+      {canEditResources && (
+        <EventFormModal
+          isOpen={editEventOpen}
+          workspaceId={event.workspace_id}
+          event={event}
+          members={members}
+          onClose={() => setEditEventOpen(false)}
+          onSaved={() => {
+            setFeedback("Event updated.");
+            void loadEvent();
+          }}
+        />
+      )}
 
-      <TaskFormModal
-        isOpen={addTaskOpen}
-        workspaceId={event.workspace_id}
-        defaultEventId={event.id}
-        members={members}
-        onClose={() => setAddTaskOpen(false)}
-        onSaved={(created) => {
-          setFeedback(`Added preparation task "${created.title}".`);
-          void loadEvent();
-        }}
-      />
+      {canCreateResources && (
+        <>
+          <TaskFormModal
+            isOpen={addTaskOpen}
+            workspaceId={event.workspace_id}
+            defaultEventId={event.id}
+            members={members}
+            onClose={() => setAddTaskOpen(false)}
+            onSaved={(created) => {
+              setFeedback(`Added preparation task "${created.title}".`);
+              void loadEvent();
+            }}
+          />
 
-      <NoteFormModal
-        isOpen={addNoteOpen}
-        workspaceId={event.workspace_id}
-        defaultEventId={event.id}
-        onClose={() => setAddNoteOpen(false)}
-        onSaved={(created) => {
-          setFeedback(`Added note "${created.title}" for this event.`);
-        }}
-      />
+          <NoteFormModal
+            isOpen={addNoteOpen}
+            workspaceId={event.workspace_id}
+            defaultEventId={event.id}
+            onClose={() => setAddNoteOpen(false)}
+            onSaved={(created) => {
+              setFeedback(`Added note "${created.title}" for this event.`);
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }

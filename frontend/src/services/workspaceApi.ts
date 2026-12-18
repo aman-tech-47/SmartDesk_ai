@@ -1,5 +1,6 @@
 import { apiRequest } from "./apiClient";
 import type {
+  AssignableWorkspaceRole,
   Workspace,
   WorkspaceInvitation,
   WorkspaceInvitePreview,
@@ -42,7 +43,7 @@ export const workspaceApi = {
   updateMemberRole(
     workspaceId: string,
     userId: string,
-    role: "admin" | "member"
+    role: AssignableWorkspaceRole
   ): Promise<WorkspaceMember> {
     return apiRequest<WorkspaceMember>(
       `/workspaces/${workspaceId}/members/${userId}`,
@@ -68,7 +69,7 @@ export const workspaceApi = {
   createInvitation(
     workspaceId: string,
     email: string,
-    role: "admin" | "member"
+    role: AssignableWorkspaceRole
   ): Promise<WorkspaceInvitation> {
     return apiRequest<WorkspaceInvitation>(
       `/workspaces/${workspaceId}/invitations`,
@@ -99,5 +100,18 @@ export const workspaceApi = {
       method: "POST",
       body: { token },
     });
+  },
+
+  transferOwnership(
+    workspaceId: string,
+    newOwnerId: string
+  ): Promise<Workspace> {
+    return apiRequest<Workspace>(
+      `/workspaces/${workspaceId}/transfer-ownership`,
+      {
+        method: "POST",
+        body: { new_owner_id: newOwnerId },
+      }
+    );
   },
 };
