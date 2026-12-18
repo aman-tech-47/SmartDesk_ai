@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { usePermissions } from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { Modal } from "../../components/ui/Modal";
 import { ApiError } from "../../services/apiClient";
@@ -49,6 +50,8 @@ export function TaskFormModal({
   onSaved,
 }: TaskFormModalProps) {
   const isEdit = Boolean(task);
+  const { canCreateResources, canEditResources } = usePermissions();
+  const canSave = isEdit ? canEditResources : canCreateResources;
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -184,6 +187,10 @@ export function TaskFormModal({
     e.preventDefault();
     setTitleError(null);
     setSubmitError(null);
+    if (!canSave) {
+      setSubmitError("You do not have permission to save tasks in this workspace.");
+      return;
+    }
 
     const cleanedTitle = title.trim();
     if (!cleanedTitle) {
@@ -234,6 +241,8 @@ export function TaskFormModal({
       setSubmitting(false);
     }
   };
+
+  if (!isOpen || !canSave) return null;
 
   return (
     <Modal

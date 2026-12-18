@@ -9,9 +9,11 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { usePermissionErrorHandler, usePermissions } from "../../app/permissions";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
+import { ReadOnlyNotice } from "../../components/ui/PermissionNotice";
 import { ProgressBar } from "../../components/ui/ProgressBar";
 import { eventApi } from "../../services/eventApi";
 import { workspaceApi } from "../../services/workspaceApi";
@@ -28,6 +30,13 @@ const PAGE_SIZE = 9;
 
 export function EventsPage() {
   const { activeWorkspace } = useWorkspace();
+  const {
+    canCreateResources,
+    canEditResources,
+    canDeleteResources,
+    canWriteResources,
+  } = usePermissions();
+  const permissionError = usePermissionErrorHandler();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [search, setSearch] = useState("");
@@ -48,13 +57,15 @@ export function EventsPage() {
 
   useEffect(() => {
     if (searchParams.get("new") === "1") {
-      setEditingEvent(null);
-      setModalOpen(true);
+      if (canCreateResources) {
+        setEditingEvent(null);
+        setModalOpen(true);
+      }
       const next = new URLSearchParams(searchParams);
       next.delete("new");
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, canCreateResources]);
 
   const loadMembers = useCallback(async () => {
     if (!activeWorkspace) return;
@@ -100,6 +111,7 @@ export function EventsPage() {
   }, [loadEvents]);
 
   const handleDelete = async (ev: WorkspaceEvent) => {
+    if (!canDeleteResources) return;
     const linkedNote =
       ev.total_tasks > 0
         ? ` Its ${ev.total_tasks} linked preparation task(s) will be kept in My Tasks and unlinked.`
@@ -115,7 +127,7 @@ export function EventsPage() {
       setFeedback(`Deleted event "${ev.title}".`);
       await loadEvents();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete event.");
+      setError(permissionError(err, "Could not delete event."));
     } finally {
       setBusyId(null);
     }
@@ -151,17 +163,19 @@ export function EventsPage() {
               {data.total} event{data.total === 1 ? "" : "s"}
             </span>
           )}
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              setEditingEvent(null);
-              setModalOpen(true);
-            }}
-          >
-            <Plus size={16} aria-hidden="true" />
-            <span>New Event</span>
-          </button>
+          {canCreateResources && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setEditingEvent(null);
+                setModalOpen(true);
+              }}
+            >
+              <Plus size={16} aria-hidden="true" />
+              <span>New Event</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -181,6 +195,7 @@ export function EventsPage() {
       {error && (
         <ErrorAlert message={error} onRetry={() => void loadEvents()} />
       )}
+      {!canWriteResources && activeWorkspace && <ReadOnlyNotice />}
 
       <div className="card filters-card">
         <div className="filters-grid">
@@ -273,16 +288,18 @@ export function EventsPage() {
             title="No events scheduled"
             description="Create an event to coordinate dates, meeting links, participants, and preparation checklists."
             action={
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  setEditingEvent(null);
-                  setModalOpen(true);
-                }}
-              >
-                Create Event
-              </button>
+              canCreateResources ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setEditingEvent(null);
+                    setModalOpen(true);
+                  }}
+                >
+                  Create Event
+                </button>
+              ) : undefined
             }
           />
         )
@@ -359,29 +376,33 @@ export function EventsPage() {
                       Open
                     </Link>
                     <div style={{ display: "flex", gap: 4 }}>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm row-action-btn"
-                        aria-label={`Edit ${ev.title}`}
-                        title="Edit event"
-                        onClick={() => {
-                          setEditingEvent(ev);
-                          setModalOpen(true);
-                        }}
-                        disabled={isBusy}
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm text-danger row-action-btn"
-                        aria-label={`Delete ${ev.title}`}
-                        title="Delete event"
-                        onClick={() => void handleDelete(ev)}
-                        disabled={isBusy}
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                      {canEditResources && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm row-action-btn"
+                          aria-label={`Edit ${ev.title}`}
+                          title="Edit event"
+                          onClick={() => {
+                            setEditingEvent(ev);
+                            setModalOpen(true);
+                          }}
+                          disabled={isBusy}
+                        >
+                          <Pencil size={15} />
+                        </button>
+                      )}
+                      {canDeleteResources && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm text-danger row-action-btn"
+                          aria-label={`Delete ${ev.title}`}
+                          title="Delete event"
+                          onClick={() => void handleDelete(ev)}
+                          disabled={isBusy}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </article>

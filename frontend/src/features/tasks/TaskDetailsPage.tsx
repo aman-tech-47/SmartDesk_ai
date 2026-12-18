@@ -2,8 +2,10 @@ import { ArrowLeft, CheckCircle2, Pencil, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { usePermissionErrorHandler, usePermissions } from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
+import { ReadOnlyNotice } from "../../components/ui/PermissionNotice";
 import { ApiError } from "../../services/apiClient";
 import { taskApi } from "../../services/taskApi";
 import { workspaceApi } from "../../services/workspaceApi";
@@ -20,6 +22,12 @@ export function TaskDetailsPage() {
   const { taskId } = useParams<{ taskId: string }>();
   const navigate = useNavigate();
   const { activeWorkspace } = useWorkspace();
+  const {
+    canEditResources,
+    canDeleteResources,
+    canWriteResources,
+  } = usePermissions();
+  const permissionError = usePermissionErrorHandler();
 
   const [task, setTask] = useState<Task | null>(null);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
@@ -73,7 +81,7 @@ export function TaskDetailsPage() {
   }, [task?.workspace_id, activeWorkspace?.id]);
 
   const handleStatusChange = async (newStatus: TaskStatus) => {
-    if (!task) return;
+    if (!task || !canEditResources) return;
     setSaving(true);
     setError(null);
     setFeedback(null);
@@ -82,14 +90,14 @@ export function TaskDetailsPage() {
       setTask(updated);
       setFeedback("Task status updated.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update status.");
+      setError(permissionError(err, "Could not update status."));
     } finally {
       setSaving(false);
     }
   };
 
   const handleAssigneeChange = async (newAssigneeId: string) => {
-    if (!task) return;
+    if (!task || !canEditResources) return;
     setSaving(true);
     setError(null);
     setFeedback(null);
@@ -100,16 +108,14 @@ export function TaskDetailsPage() {
       setTask(updated);
       setFeedback("Assignee updated.");
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not update assignee."
-      );
+      setError(permissionError(err, "Could not update assignee."));
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!task) return;
+    if (!task || !canDeleteResources) return;
     if (!window.confirm(`Delete task "${task.title}"? This cannot be undone.`)) {
       return;
     }
@@ -119,7 +125,7 @@ export function TaskDetailsPage() {
       await taskApi.remove(task.id);
       navigate("/app/tasks", { replace: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete task.");
+      setError(permissionError(err, "Could not delete task."));
       setSaving(false);
     }
   };
@@ -179,7 +185,7 @@ export function TaskDetailsPage() {
         </div>
 
         <div className="page-header-actions">
-          {task.status !== "completed" && (
+          {canEditResources && task.status !== "completed" && (
             <button
               type="button"
               className="btn btn-primary"
@@ -190,24 +196,28 @@ export function TaskDetailsPage() {
               <span>Mark Complete</span>
             </button>
           )}
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setEditOpen(true)}
-            disabled={saving}
-          >
-            <Pencil size={15} aria-hidden="true" />
-            <span>Edit Task</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={() => void handleDelete()}
-            disabled={saving}
-          >
-            <Trash2 size={15} aria-hidden="true" />
-            <span>Delete Task</span>
-          </button>
+          {canEditResources && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setEditOpen(true)}
+              disabled={saving}
+            >
+              <Pencil size={15} aria-hidden="true" />
+              <span>Edit Task</span>
+            </button>
+          )}
+          {canDeleteResources && (
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => void handleDelete()}
+              disabled={saving}
+            >
+              <Trash2 size={15} aria-hidden="true" />
+              <span>Delete Task</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -225,6 +235,7 @@ export function TaskDetailsPage() {
       )}
 
       {error && <ErrorAlert message={error} />}
+      {!canWriteResources && activeWorkspace && <ReadOnlyNotice />}
 
       <div className="task-detail-grid">
         <div className="card">
@@ -256,7 +267,7 @@ export function TaskDetailsPage() {
               id="detail-status-select"
               className="form-input"
               value={task.status}
-              disabled={saving}
+              disabled={saving || !canEditResources}
               onChange={(e) =>
                 void handleStatusChange(e.target.value as TaskStatus)
               }
@@ -277,7 +288,7 @@ export function TaskDetailsPage() {
               id="detail-assignee-select"
               className="form-input"
               value={task.assignee?.user_id ?? ""}
-              disabled={saving}
+              disabled={saving || !canEditResources}
               onChange={(e) => void handleAssigneeChange(e.target.value)}
             >
               <option value="">Unassigned</option>
@@ -342,17 +353,19 @@ export function TaskDetailsPage() {
         </div>
       </div>
 
-      <TaskFormModal
-        isOpen={editOpen}
+      {canEditResources && (
+        <TaskFormModal
+          isOpen={editOpen}
         workspaceId={task.workspace_id}
         task={task}
         members={members}
         onClose={() => setEditOpen(false)}
-        onSaved={(updated) => {
-          setTask(updated);
-          setFeedback("Task updated.");
-        }}
-      />
+          onSaved={(updated) => {
+            setTask(updated);
+            setFeedback("Task updated.");
+          }}
+        />
+      )}
     </div>
   );
 }

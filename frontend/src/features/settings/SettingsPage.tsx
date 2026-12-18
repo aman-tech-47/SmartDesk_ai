@@ -3,6 +3,10 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useTheme } from "../../app/ThemeContext";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import {
+  usePermissionErrorHandler,
+  usePermissions,
+} from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { Modal } from "../../components/ui/Modal";
 import { ThemeToggle } from "../../components/ui/ThemeToggle";
@@ -13,6 +17,8 @@ import type { EmailPreferences } from "../../types/api";
 export function SettingsPage() {
   const { activeWorkspace, updateActiveWorkspace, deleteActiveWorkspace } =
     useWorkspace();
+  const { canManageSettings, canDeleteWorkspace } = usePermissions();
+  const permissionError = usePermissionErrorHandler();
   const { theme } = useTheme();
   const navigate = useNavigate();
 
@@ -87,15 +93,15 @@ export function SettingsPage() {
     }
   };
 
-  const canEdit =
-    activeWorkspace?.role === "owner" || activeWorkspace?.role === "admin";
-  const isOwner = activeWorkspace?.role === "owner";
-
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setSuccess(null);
 
+    if (!canManageSettings) {
+      setError("Only workspace owners or admins can edit workspace settings.");
+      return;
+    }
     if (!name.trim()) {
       setError("Workspace name cannot be empty.");
       return;
@@ -106,11 +112,7 @@ export function SettingsPage() {
       await updateActiveWorkspace(name.trim());
       setSuccess("Workspace settings saved.");
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : "Unable to save workspace settings."
-      );
+      setError(permissionError(err, "Unable to save workspace settings."));
     } finally {
       setSaving(false);
     }
@@ -120,6 +122,10 @@ export function SettingsPage() {
     e.preventDefault();
     if (!activeWorkspace) return;
     setDeleteError(null);
+    if (!canDeleteWorkspace) {
+      setDeleteError("Only the workspace owner can delete the workspace.");
+      return;
+    }
 
     if (confirmName.trim() !== activeWorkspace.name) {
       setDeleteError(
@@ -134,11 +140,7 @@ export function SettingsPage() {
       setDeleteOpen(false);
       navigate("/app/dashboard", { replace: true });
     } catch (err) {
-      setDeleteError(
-        err instanceof ApiError
-          ? err.message
-          : "Could not delete this workspace."
-      );
+      setDeleteError(permissionError(err, "Could not delete this workspace."));
     } finally {
       setDeleting(false);
     }
@@ -175,7 +177,7 @@ export function SettingsPage() {
             <User size={15} aria-hidden="true" />
             Appearance
           </a>
-          {isOwner && activeWorkspace && (
+          {canDeleteWorkspace && activeWorkspace && (
             <a href="#settings-danger" className="settings-nav-link">
               <Trash2 size={15} aria-hidden="true" />
               Delete workspace
@@ -203,7 +205,7 @@ export function SettingsPage() {
               shared items.
             </p>
 
-            {!canEdit && (
+            {!canManageSettings && (
               <div className="alert alert-info" role="status">
                 <span>
                   Only workspace owners or admins can edit workspace settings.
@@ -232,12 +234,12 @@ export function SettingsPage() {
                   className="form-input"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  disabled={!canEdit}
+                  disabled={!canManageSettings}
                   required
                 />
               </div>
 
-              {canEdit && (
+              {canManageSettings && (
                 <button
                   type="submit"
                   className="btn btn-primary"
@@ -369,7 +371,7 @@ export function SettingsPage() {
             </div>
           </div>
 
-          {isOwner && activeWorkspace && (
+          {canDeleteWorkspace && activeWorkspace && (
             <div
               id="settings-danger"
               className="card danger-zone-card settings-section"
@@ -397,7 +399,7 @@ export function SettingsPage() {
         </div>
       </div>
 
-      {activeWorkspace && (
+      {activeWorkspace && canDeleteWorkspace && (
         <Modal
           title="Delete Workspace"
           isOpen={deleteOpen}

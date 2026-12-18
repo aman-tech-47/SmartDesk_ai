@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { usePermissions } from "../../app/permissions";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
@@ -52,6 +53,7 @@ function EventDateChip({ iso }: { iso: string }) {
 export function DashboardPage() {
   const { user } = useAuth();
   const { activeWorkspace } = useWorkspace();
+  const { canCreateResources, canWriteResources } = usePermissions();
 
   const [rangeDays, setRangeDays] = useState<string>("");
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -123,37 +125,49 @@ export function DashboardPage() {
             <option value="7">Next 7 days</option>
             <option value="30">Next 30 days</option>
           </select>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setCreateProjectOpen(true)}
-            disabled={!activeWorkspace}
-          >
-            <FolderKanban size={15} aria-hidden="true" />
-            <span>Create Project</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setCreateEventOpen(true)}
-            disabled={!activeWorkspace}
-          >
-            <Sparkles size={15} aria-hidden="true" />
-            <span>Create Event</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => setCreateTaskOpen(true)}
-            disabled={!activeWorkspace}
-          >
-            <Plus size={16} aria-hidden="true" />
-            <span>Create Task</span>
-          </button>
+          {canCreateResources && (
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setCreateProjectOpen(true)}
+                disabled={!activeWorkspace}
+              >
+                <FolderKanban size={15} aria-hidden="true" />
+                <span>Create Project</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setCreateEventOpen(true)}
+                disabled={!activeWorkspace}
+              >
+                <Sparkles size={15} aria-hidden="true" />
+                <span>Create Event</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setCreateTaskOpen(true)}
+                disabled={!activeWorkspace}
+              >
+                <Plus size={16} aria-hidden="true" />
+                <span>Create Task</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       {error && <ErrorAlert message={error} onRetry={() => void loadSummary()} />}
+      {!canWriteResources && activeWorkspace && (
+        <div className="alert alert-info" role="status">
+          <span>
+            You have view-only access in this workspace. You can browse the
+            dashboard, but you cannot create or change items.
+          </span>
+        </div>
+      )}
 
       {loading ? (
         <LoadingState label="Loading dashboard..." />
@@ -321,13 +335,15 @@ export function DashboardPage() {
                   title="No upcoming deadlines"
                   description="Tasks with future due dates will appear here so nothing slips through the cracks."
                   action={
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => setCreateTaskOpen(true)}
-                    >
-                      Create Task
-                    </button>
+                    canCreateResources ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => setCreateTaskOpen(true)}
+                      >
+                        Create Task
+                      </button>
+                    ) : undefined
                   }
                 />
               )}
@@ -385,13 +401,15 @@ export function DashboardPage() {
                   title="No upcoming events"
                   description="Plan workshops, meetings, or trips and track preparation tasks."
                   action={
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => setCreateEventOpen(true)}
-                    >
-                      Create Event
-                    </button>
+                    canCreateResources ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => setCreateEventOpen(true)}
+                      >
+                        Create Event
+                      </button>
+                    ) : undefined
                   }
                 />
               )}
@@ -444,13 +462,15 @@ export function DashboardPage() {
                 title="No active projects"
                 description="Group related tasks into a project to track shared goals and progress."
                 action={
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setCreateProjectOpen(true)}
-                  >
-                    Create Project
-                  </button>
+                  canCreateResources ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setCreateProjectOpen(true)}
+                    >
+                      Create Project
+                    </button>
+                  ) : undefined
                 }
               />
             )}
@@ -458,7 +478,7 @@ export function DashboardPage() {
         </>
       )}
 
-      {activeWorkspace && (
+      {activeWorkspace && canCreateResources && (
         <>
           <TaskFormModal
             isOpen={createTaskOpen}
