@@ -18,6 +18,7 @@ interface EventFormModalProps {
   event?: WorkspaceEvent | null;
   defaultDate?: string;
   members?: WorkspaceMember[];
+  mode?: "full" | "manage";
   onClose: () => void;
   onSaved: (event: WorkspaceEvent, mode: "create" | "edit") => void;
 }
@@ -34,13 +35,23 @@ export function EventFormModal({
   event = null,
   defaultDate = "",
   members: providedMembers,
+  mode = "full",
   onClose,
   onSaved,
 }: EventFormModalProps) {
   const isEdit = Boolean(event);
+  const isManage = isEdit && mode === "manage";
   const defaultTz = getDefaultTimezone();
-  const { canCreateResources, canEditResources } = usePermissions();
-  const canSave = isEdit ? canEditResources : canCreateResources;
+  const {
+    canCreateEvents,
+    canEditEventDetails,
+    canManageEventParticipants,
+  } = usePermissions();
+  const canSave = isEdit
+    ? isManage
+      ? canManageEventParticipants
+      : canEditEventDetails
+    : canCreateEvents;
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -122,14 +133,15 @@ export function EventFormModal({
     : "";
   const initialTz = event?.timezone ?? defaultTz;
 
-  const isDirty =
-    title !== (event?.title ?? "") ||
-    description !== (event?.description ?? "") ||
-    startsAt !== initialStarts ||
-    endsAt !== initialEnds ||
-    timezone !== initialTz ||
-    locationOrUrl !== (event?.location_or_url ?? "") ||
-    !sameIdSet(participantIds, initialParticipantIds);
+  const isDirty = isManage
+    ? !sameIdSet(participantIds, initialParticipantIds)
+    : title !== (event?.title ?? "") ||
+      description !== (event?.description ?? "") ||
+      startsAt !== initialStarts ||
+      endsAt !== initialEnds ||
+      timezone !== initialTz ||
+      locationOrUrl !== (event?.location_or_url ?? "") ||
+      !sameIdSet(participantIds, initialParticipantIds);
 
   const toggleParticipant = (userId: string) => {
     setParticipantIds((prev) =>
@@ -157,18 +169,18 @@ export function EventFormModal({
     }
 
     const cleanedTitle = title.trim();
-    if (!cleanedTitle) {
+    if (!isManage && !cleanedTitle) {
       setTitleError("Event title is required.");
       return;
     }
 
-    const startIso = fromDateTimeLocalValue(startsAt);
-    const endIso = fromDateTimeLocalValue(endsAt);
-    if (!startIso || !endIso) {
+    const startIso = fromDateTimeLocalValue(startsAt) ?? "";
+    const endIso = fromDateTimeLocalValue(endsAt) ?? "";
+    if (!isManage && (!startIso || !endIso)) {
       setScheduleError("Start and end date/time are required.");
       return;
     }
-    if (new Date(endIso) <= new Date(startIso)) {
+    if (!isManage && startIso && endIso && new Date(endIso) <= new Date(startIso)) {
       setScheduleError("End date/time must be after start date/time.");
       return;
     }
@@ -179,15 +191,20 @@ export function EventFormModal({
       const cleanedLocation = locationOrUrl.trim() || null;
 
       if (event) {
-        const updated = await eventApi.update(event.id, {
-          title: cleanedTitle,
-          description: cleanedDescription,
-          starts_at: startIso,
-          ends_at: endIso,
-          timezone,
-          location_or_url: cleanedLocation,
-          participant_ids: participantIds,
-        });
+        const updated = await eventApi.update(
+          event.id,
+          isManage
+            ? { participant_ids: participantIds }
+            : {
+                title: cleanedTitle,
+                description: cleanedDescription,
+                starts_at: startIso,
+                ends_at: endIso,
+                timezone,
+                location_or_url: cleanedLocation,
+                participant_ids: participantIds,
+              }
+        );
         onSaved(updated, "edit");
       } else {
         const created = await eventApi.create({
@@ -218,115 +235,125 @@ export function EventFormModal({
 
   return (
     <Modal
-      title={isEdit ? "Edit Event" : "Create Event"}
+      title={
+        isManage
+          ? "Manage Participants"
+          : isEdit
+          ? "Edit Event"
+          : "Create Event"
+      }
       isOpen={isOpen}
       isDirty={isDirty}
       onClose={onClose}
     >
       {submitError && <ErrorAlert message={submitError} />}
       <form onSubmit={handleSubmit} noValidate>
-        <div className="form-group">
-          <label htmlFor="event-title-input" className="form-label">
-            Event Title <span className="text-danger">*</span>
-          </label>
-          <input
-            id="event-title-input"
-            type="text"
-            className="form-input"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="e.g., Product Launch Workshop"
-            maxLength={200}
-            required
-          />
-          {titleError && <span className="field-error">{titleError}</span>}
-        </div>
+        {!isManage && (
+          <>
+            <div className="form-group">
+              <label htmlFor="event-title-input" className="form-label">
+                Event Title <span className="text-danger">*</span>
+              </label>
+              <input
+                id="event-title-input"
+                type="text"
+                className="form-input"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g., Product Launch Workshop"
+                maxLength={200}
+                required
+              />
+              {titleError && <span className="field-error">{titleError}</span>}
+            </div>
 
-        <div className="form-group">
-          <label htmlFor="event-description-input" className="form-label">
-            Description
-          </label>
-          <textarea
-            id="event-description-input"
-            className="form-input"
-            rows={3}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Agenda, goals, or preparation notes..."
-          />
-        </div>
+            <div className="form-group">
+              <label htmlFor="event-description-input" className="form-label">
+                Description
+              </label>
+              <textarea
+                id="event-description-input"
+                className="form-input"
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Agenda, goals, or preparation notes..."
+              />
+            </div>
 
-        <div className="form-two-col">
-          <div className="form-group">
-            <label htmlFor="event-starts-input" className="form-label">
-              Start Date &amp; Time{" "}
-              <span className="text-danger">*</span>
-            </label>
-            <input
-              id="event-starts-input"
-              type="datetime-local"
-              className="form-input"
-              value={startsAt}
-              onChange={(e) => setStartsAt(e.target.value)}
-              required
-            />
-          </div>
+            <div className="form-two-col">
+              <div className="form-group">
+                <label htmlFor="event-starts-input" className="form-label">
+                  Start Date &amp; Time{" "}
+                  <span className="text-danger">*</span>
+                </label>
+                <input
+                  id="event-starts-input"
+                  type="datetime-local"
+                  className="form-input"
+                  value={startsAt}
+                  onChange={(e) => setStartsAt(e.target.value)}
+                  required
+                />
+              </div>
 
-          <div className="form-group">
-            <label htmlFor="event-ends-input" className="form-label">
-              End Date &amp; Time{" "}
-              <span className="text-danger">*</span>
-            </label>
-            <input
-              id="event-ends-input"
-              type="datetime-local"
-              className="form-input"
-              value={endsAt}
-              onChange={(e) => setEndsAt(e.target.value)}
-              required
-            />
-          </div>
-        </div>
-        {scheduleError && (
-          <div className="field-error" style={{ marginBottom: 12 }}>
-            {scheduleError}
-          </div>
+              <div className="form-group">
+                <label htmlFor="event-ends-input" className="form-label">
+                  End Date &amp; Time{" "}
+                  <span className="text-danger">*</span>
+                </label>
+                <input
+                  id="event-ends-input"
+                  type="datetime-local"
+                  className="form-input"
+                  value={endsAt}
+                  onChange={(e) => setEndsAt(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            {scheduleError && (
+              <div className="field-error" style={{ marginBottom: 12 }}>
+                {scheduleError}
+              </div>
+            )}
+
+            <div className="form-two-col">
+              <div className="form-group">
+                <label htmlFor="event-timezone-select" className="form-label">
+                  Timezone
+                </label>
+                <select
+                  id="event-timezone-select"
+                  className="form-input"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                >
+                  {timezoneOptions.map((tz) => (
+                    <option key={tz} value={tz}>
+                      {tz}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="event-location-input" className="form-label">
+                  Location / Meeting Link
+                </label>
+                <input
+                  id="event-location-input"
+                  type="text"
+                  className="form-input"
+                  value={locationOrUrl}
+                  onChange={(e) => setLocationOrUrl(e.target.value)}
+                  placeholder="Room B or https://meet..."
+                  maxLength={500}
+                />
+              </div>
+            </div>
+          </>
         )}
-
-        <div className="form-two-col">
-          <div className="form-group">
-            <label htmlFor="event-timezone-select" className="form-label">
-              Timezone
-            </label>
-            <select
-              id="event-timezone-select"
-              className="form-input"
-              value={timezone}
-              onChange={(e) => setTimezone(e.target.value)}
-            >
-              {timezoneOptions.map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="event-location-input" className="form-label">
-              Location / Meeting Link
-            </label>
-            <input
-              id="event-location-input"
-              type="text"
-              className="form-input"
-              value={locationOrUrl}
-              onChange={(e) => setLocationOrUrl(e.target.value)}
-              placeholder="Room B or https://meet..."
-              maxLength={500}
-            />
-          </div>
-        </div>
 
         <div className="form-group">
           <span className="form-label">Workspace Members</span>

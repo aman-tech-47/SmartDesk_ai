@@ -359,18 +359,30 @@ def test_calendar_and_notes_crud_filtering_and_unlink(client: TestClient) -> Non
     assert patch_note.status_code == 200
     assert patch_note.json()["title"] == "Updated Sync Minutes"
 
-    # Deleting event unlinks note instead of deleting note
+    # Events cannot be deleted; archiving preserves the note link
     assert (
         client.delete(
             f"/api/v1/events/{event['id']}", headers=owner_headers
         ).status_code
-        == 204
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/events/{event['id']}/archive", headers=owner_headers
+        ).status_code
+        == 200
     )
     note_after = client.get(
         f"/api/v1/notes/{note['id']}", headers=owner_headers
     ).json()
-    assert note_after["event"] is None
+    assert note_after["event"]["id"] == event["id"]
     assert note_after["project"]["id"] == project["id"]
+    assert (
+        client.post(
+            f"/api/v1/events/{event['id']}/restore", headers=owner_headers
+        ).status_code
+        == 200
+    )
 
     # Delete note
     assert (

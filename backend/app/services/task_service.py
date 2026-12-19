@@ -12,7 +12,7 @@ from app.models.notification import NotificationType
 from app.models.project import Project
 from app.models.task import Task, TaskPriority, TaskStatus
 from app.models.user import User
-from app.models.workspace import Workspace, WorkspaceMember
+from app.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
 from app.schemas.task import (
     TaskCreateRequest,
     TaskDueFilter,
@@ -23,11 +23,20 @@ from app.schemas.task import (
     TaskUpdateRequest,
     TaskUserSummary,
 )
+from app.services.audit_service import record_audit
 from app.services.authorization import ensure_membership, ensure_workspace_capability
 from app.services.email import EmailService
 from app.services.email.formatting import format_datetime_label
 from app.services.locking import acquire_sqlite_write_lock
 from app.services.notification_service import add_notification, notify_users
+
+
+ALLOWED_TASK_STATUS_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
+    TaskStatus.TODO: {TaskStatus.IN_PROGRESS},
+    TaskStatus.IN_PROGRESS: {TaskStatus.BLOCKED, TaskStatus.COMPLETED},
+    TaskStatus.BLOCKED: {TaskStatus.IN_PROGRESS},
+    TaskStatus.COMPLETED: {TaskStatus.TODO},
+}
 
 
 def ensure_utc(dt: datetime | None) -> datetime | None:
@@ -78,6 +87,8 @@ def serialize_task(task: Task, now_utc: datetime | None = None) -> TaskResponse:
         ),
         created_by=user_summary(task.created_by),
         is_overdue=is_overdue,
+        is_archived=task.archived_at is not None,
+        archived_at=ensure_utc(task.archived_at),
         created_at=ensure_utc(task.created_at) or now,
         updated_at=ensure_utc(task.updated_at) or now,
     )
@@ -109,6 +120,29 @@ def validate_workspace_user_ids(
     return unique_ids
 
 
+def validate_assignee(db: Session, workspace_id: UUID, user_id: UUID) -> None:
+    """Ensure a task assignee is an active non-viewer workspace member."""
+    row = db.execute(
+        select(WorkspaceMember.role)
+        .join(User, User.id == WorkspaceMember.user_id)
+        .where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id == user_id,
+            User.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Assignee must be an active member of the active workspace.",
+        )
+    if row == WorkspaceRole.VIEWER:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Viewers cannot be assigned tasks.",
+        )
+
+
 def validate_project_and_event(
     db: Session,
     workspace_id: UUID,
@@ -123,12 +157,22 @@ def validate_project_and_event(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Linked project must belong to the active workspace.",
             )
+        if project.archived_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tasks cannot be linked to an archived project.",
+            )
     if event_id is not None:
         event = db.get(Event, event_id)
         if event is None or event.workspace_id != workspace_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Linked event must belong to the active workspace.",
+            )
+        if event.archived_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tasks cannot be linked to an archived event.",
             )
 
 
@@ -194,7 +238,7 @@ def list_tasks(
 ) -> TaskListResponse:
     """List paginated tasks within a workspace matching optional filters."""
     now_utc = datetime.now(UTC)
-    conditions = [Task.workspace_id == workspace_id]
+    conditions = [Task.workspace_id == workspace_id, Task.archived_at.is_(None)]
 
     if search and search.strip():
         pattern = f"%{search.strip()}%"
@@ -274,12 +318,10 @@ def create_task(
 ) -> TaskResponse:
     """Create a new task after validating workspace, assignee, project, and event."""
     ensure_workspace_capability(
-        db, payload.workspace_id, current_user.id, Capability.RESOURCE_CREATE
+        db, payload.workspace_id, current_user.id, Capability.TASK_CREATE
     )
     if payload.assignee_id is not None:
-        validate_workspace_user_ids(
-            db, payload.workspace_id, [payload.assignee_id], label="Assignee"
-        )
+        validate_assignee(db, payload.workspace_id, payload.assignee_id)
     validate_project_and_event(
         db, payload.workspace_id, payload.project_id, payload.event_id
     )
@@ -298,6 +340,15 @@ def create_task(
     )
     db.add(task)
     db.flush()
+    record_audit(
+        db,
+        workspace_id=payload.workspace_id,
+        actor_id=current_user.id,
+        action="task.created",
+        entity_type="task",
+        entity_id=str(task.id),
+        summary=f'Created task "{task.title}"',
+    )
 
     if payload.assignee_id is not None and payload.assignee_id != current_user.id:
         notify_users(
@@ -342,6 +393,12 @@ def create_task(
 def get_task(db: Session, task_id: UUID, current_user: User) -> TaskResponse:
     """Fetch a single task after verifying workspace membership."""
     task = _load_task_for_user_or_404(db, task_id, current_user)
+    membership = ensure_membership(db, task.workspace_id, current_user.id)
+    if task.archived_at is not None and membership.role != WorkspaceRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found.",
+        )
     return serialize_task(task)
 
 
@@ -352,15 +409,67 @@ def update_task(
     task = _load_task_for_user_or_404(
         db, task_id, current_user, for_update=True
     )
-    ensure_workspace_capability(
-        db, task.workspace_id, current_user.id, Capability.RESOURCE_EDIT
-    )
+    membership = ensure_membership(db, task.workspace_id, current_user.id)
+    role = membership.role
+    if role == WorkspaceRole.VIEWER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Viewers cannot modify tasks.",
+        )
+    if task.archived_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Archived tasks cannot be modified.",
+        )
 
     fields = payload.model_fields_set
     previous_status = task.status
     previous_assignee_id = task.assignee_id
+    previous_title = task.title
+    previous_description = task.description
+    previous_priority = task.priority
+    previous_due_date = ensure_utc(task.due_date)
+    previous_project_id = task.project_id
+    previous_event_id = task.event_id
     previous_updated = ensure_utc(task.updated_at)
     state_key = previous_updated.isoformat() if previous_updated else "unknown"
+
+    is_owner_or_admin = role in (WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
+    is_creator = task.created_by_id == current_user.id
+    is_assignee = task.assignee_id == current_user.id
+    can_edit_details = is_owner_or_admin or (
+        role == WorkspaceRole.MEMBER and is_creator
+    )
+    can_change_status = is_owner_or_admin or (
+        role == WorkspaceRole.MEMBER and (is_creator or is_assignee)
+    )
+    can_reassign = is_owner_or_admin or (
+        role == WorkspaceRole.MEMBER and is_creator
+    )
+
+    detail_fields = {
+        "title",
+        "description",
+        "priority",
+        "due_date",
+        "project_id",
+        "event_id",
+    }
+    if "status" in fields and not can_change_status:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to change this task's status.",
+        )
+    if "assignee_id" in fields and not can_reassign:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to reassign this task.",
+        )
+    if (fields & detail_fields) and not can_edit_details:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to edit this task's details.",
+        )
 
     if "title" in fields:
         if payload.title is None:
@@ -379,7 +488,17 @@ def update_task(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Task status cannot be null.",
             )
-        task.status = payload.status
+        if payload.status != previous_status:
+            allowed = ALLOWED_TASK_STATUS_TRANSITIONS.get(previous_status, set())
+            if payload.status not in allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=(
+                        f"Invalid task status transition from {previous_status.value} "
+                        f"to {payload.status.value}."
+                    ),
+                )
+            task.status = payload.status
 
     if "priority" in fields:
         if payload.priority is None:
@@ -394,17 +513,17 @@ def update_task(
 
     if "assignee_id" in fields:
         if payload.assignee_id is not None:
-            validate_workspace_user_ids(
-                db, task.workspace_id, [payload.assignee_id], label="Assignee"
-            )
+            validate_assignee(db, task.workspace_id, payload.assignee_id)
         task.assignee_id = payload.assignee_id
 
     if "project_id" in fields:
-        validate_project_and_event(db, task.workspace_id, payload.project_id, None)
+        if payload.project_id != previous_project_id:
+            validate_project_and_event(db, task.workspace_id, payload.project_id, None)
         task.project_id = payload.project_id
 
     if "event_id" in fields:
-        validate_project_and_event(db, task.workspace_id, None, payload.event_id)
+        if payload.event_id != previous_event_id:
+            validate_project_and_event(db, task.workspace_id, None, payload.event_id)
         task.event_id = payload.event_id
 
     if (
@@ -450,6 +569,54 @@ def update_task(
             related_entity_id=str(task.id),
             exclude_user_ids=[current_user.id],
             dedupe_key_prefix=f"task-completed:{task.id}:{state_key}",
+        )
+
+    changed_details: list[str] = []
+    if task.title != previous_title:
+        changed_details.append("title")
+    if task.description != previous_description:
+        changed_details.append("description")
+    if task.priority != previous_priority:
+        changed_details.append("priority")
+    if ensure_utc(task.due_date) != previous_due_date:
+        changed_details.append("due date")
+    if task.project_id != previous_project_id:
+        changed_details.append("project")
+    if task.event_id != previous_event_id:
+        changed_details.append("event")
+    if changed_details:
+        record_audit(
+            db,
+            workspace_id=task.workspace_id,
+            actor_id=current_user.id,
+            action="task.updated",
+            entity_type="task",
+            entity_id=str(task.id),
+            summary=f'Updated task "{task.title}"',
+            details=", ".join(changed_details),
+        )
+    if task.status != previous_status:
+        record_audit(
+            db,
+            workspace_id=task.workspace_id,
+            actor_id=current_user.id,
+            action="task.status_changed",
+            entity_type="task",
+            entity_id=str(task.id),
+            summary=(
+                f'Changed task "{task.title}" status from '
+                f"{previous_status.value} to {task.status.value}"
+            ),
+        )
+    if "assignee_id" in fields and task.assignee_id != previous_assignee_id:
+        record_audit(
+            db,
+            workspace_id=task.workspace_id,
+            actor_id=current_user.id,
+            action="task.reassigned",
+            entity_type="task",
+            entity_id=str(task.id),
+            summary=f'Reassigned task "{task.title}"',
         )
 
     db.add(task)
@@ -528,12 +695,9 @@ def update_task(
 
 
 def delete_task(db: Session, task_id: UUID, current_user: User) -> None:
-    """Delete a task after verifying workspace membership and permission."""
-    task = _load_task_for_user_or_404(
-        db, task_id, current_user, for_update=True
+    """Tasks can never be deleted by any role."""
+    _load_task_for_user_or_404(db, task_id, current_user)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Tasks cannot be deleted.",
     )
-    ensure_workspace_capability(
-        db, task.workspace_id, current_user.id, Capability.RESOURCE_DELETE
-    )
-    db.delete(task)
-    db.commit()

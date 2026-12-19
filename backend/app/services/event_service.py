@@ -10,9 +10,10 @@ from app.core.permissions import Capability
 from app.models.event import Event, EventParticipant
 from app.models.note import Note
 from app.models.notification import NotificationType
+from app.models.project import Project
 from app.models.task import Task, TaskStatus
 from app.models.user import User
-from app.models.workspace import Workspace, WorkspaceMember
+from app.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
 from app.schemas.event import (
     EventCreateRequest,
     EventDetailResponse,
@@ -21,7 +22,8 @@ from app.schemas.event import (
     EventTimeFilter,
     EventUpdateRequest,
 )
-from app.services.authorization import ensure_workspace_capability
+from app.services.audit_service import record_audit
+from app.services.authorization import ensure_membership, ensure_workspace_capability
 from app.services.email import EmailService
 from app.services.email.formatting import format_event_schedule
 from app.services.locking import acquire_sqlite_write_lock
@@ -95,6 +97,8 @@ def serialize_event(
         completed_tasks=completed_tasks,
         readiness_percent=readiness_percent,
         created_by=user_summary(event.created_by),
+        is_archived=event.archived_at is not None,
+        archived_at=ensure_utc(event.archived_at),
         created_at=ensure_utc(event.created_at) or now,
         updated_at=ensure_utc(event.updated_at) or now,
     )
@@ -144,17 +148,28 @@ def _load_event_for_user_or_404(
 def list_events(
     db: Session,
     workspace_id: UUID,
+    current_user: User,
     *,
     search: str | None = None,
     time_filter: EventTimeFilter = "all",
     from_date: datetime | None = None,
     to_date: datetime | None = None,
+    archived: bool = False,
     page: int = 1,
     page_size: int = 20,
 ) -> EventListResponse:
     """List paginated events in a workspace with date/time filtering."""
+    membership = ensure_membership(db, workspace_id, current_user.id)
+    if archived and membership.role != WorkspaceRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the workspace owner can view archived events.",
+        )
     now_utc = datetime.now(UTC)
-    conditions = [Event.workspace_id == workspace_id]
+    conditions = [
+        Event.workspace_id == workspace_id,
+        Event.archived_at.is_not(None) if archived else Event.archived_at.is_(None),
+    ]
 
     if search and search.strip():
         pattern = f"%{search.strip()}%"
@@ -208,7 +223,7 @@ def create_event(
 ) -> EventResponse:
     """Create a scheduled event and link validated workspace participants."""
     ensure_workspace_capability(
-        db, payload.workspace_id, current_user.id, Capability.RESOURCE_CREATE
+        db, payload.workspace_id, current_user.id, Capability.EVENT_CREATE
     )
     participant_ids = validate_workspace_user_ids(
         db, payload.workspace_id, payload.participant_ids, label="Event participants"
@@ -226,6 +241,15 @@ def create_event(
     )
     db.add(event)
     db.flush()
+    record_audit(
+        db,
+        workspace_id=payload.workspace_id,
+        actor_id=current_user.id,
+        action="event.created",
+        entity_type="event",
+        entity_id=str(event.id),
+        summary=f'Created event "{event.title}"',
+    )
 
     for user_id in participant_ids:
         db.add(EventParticipant(event_id=event.id, user_id=user_id))
@@ -287,14 +311,23 @@ def get_event_detail(
 ) -> EventDetailResponse:
     """Fetch a single event with participants and linked preparation tasks."""
     event = _load_event_for_user_or_404(db, event_id, current_user)
+    membership = ensure_membership(db, event.workspace_id, current_user.id)
+    if event.archived_at is not None and membership.role != WorkspaceRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the workspace owner can view archived events.",
+        )
 
+    task_conditions = [
+        Task.event_id == event.id,
+        Task.workspace_id == event.workspace_id,
+    ]
+    if event.archived_at is None:
+        task_conditions.append(Task.archived_at.is_(None))
     tasks = db.scalars(
         select(Task)
         .options(*task_load_options())
-        .where(
-            Task.event_id == event.id,
-            Task.workspace_id == event.workspace_id,
-        )
+        .where(*task_conditions)
         .order_by(Task.due_date.is_(None), Task.due_date.asc(), Task.created_at.desc())
     ).all()
 
@@ -315,11 +348,25 @@ def update_event(
     event = _load_event_for_user_or_404(
         db, event_id, current_user, for_update=True
     )
-    ensure_workspace_capability(
-        db, event.workspace_id, current_user.id, Capability.RESOURCE_EDIT
-    )
-
+    membership = ensure_membership(db, event.workspace_id, current_user.id)
+    role = membership.role
     fields = payload.model_fields_set
+    if event.archived_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Archived events cannot be modified. Restore the event first.",
+        )
+    if role not in (WorkspaceRole.OWNER, WorkspaceRole.ADMIN):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to modify events.",
+        )
+    if role == WorkspaceRole.ADMIN and (fields - {"participant_ids"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the workspace owner can edit event details.",
+        )
+
     previous_updated = ensure_utc(event.updated_at)
     state_key = previous_updated.isoformat() if previous_updated else "unknown"
     previous_title = event.title
@@ -448,6 +495,33 @@ def update_event(
                 dedupe_key_prefix=f"event-updated:{event.id}:{state_key}",
             )
 
+    audit_changes: list[str] = []
+    if event.title != previous_title:
+        audit_changes.append("title")
+    if event.description != previous_description:
+        audit_changes.append("description")
+    if event.timezone != previous_timezone:
+        audit_changes.append("timezone")
+    if event.location_or_url != previous_location:
+        audit_changes.append("location")
+    if ensure_utc(event.starts_at) != previous_starts:
+        audit_changes.append("start time")
+    if ensure_utc(event.ends_at) != previous_ends:
+        audit_changes.append("end time")
+    if current_participant_ids != previous_participant_ids:
+        audit_changes.append("participants updated")
+    if audit_changes:
+        record_audit(
+            db,
+            workspace_id=event.workspace_id,
+            actor_id=current_user.id,
+            action="event.updated",
+            entity_type="event",
+            entity_id=str(event.id),
+            summary=f'Updated event "{event.title}"',
+            details="; ".join(audit_changes),
+        )
+
     db.add(event)
     db.commit()
 
@@ -536,87 +610,159 @@ def update_event(
     return serialize_event(refreshed, stats_map)
 
 
-def delete_event(db: Session, event_id: UUID, current_user: User) -> None:
-    """Delete an event while retaining and unlinking its preparation tasks."""
+def archive_event(
+    db: Session, event_id: UUID, current_user: User
+) -> EventResponse:
+    """Archive an event and its linked preparation tasks (owner only)."""
     event = _load_event_for_user_or_404(
         db, event_id, current_user, for_update=True
     )
     ensure_workspace_capability(
-        db, event.workspace_id, current_user.id, Capability.RESOURCE_DELETE
+        db, event.workspace_id, current_user.id, Capability.EVENT_ARCHIVE
     )
-
-    workspace = db.get(Workspace, event.workspace_id)
-    workspace_name = workspace.name if workspace else "Workspace"
-    captured_event_id = event.id
-    captured_title = event.title
-    date_label, time_label = format_event_schedule(
-        event.starts_at, event.ends_at, event.timezone
-    )
-    recipients: dict[UUID, tuple[str, str]] = {}
-    if (
-        event.created_by is not None
-        and event.created_by.is_active
-        and event.created_by.id != current_user.id
-    ):
-        recipients[event.created_by.id] = (
-            event.created_by.email,
-            event.created_by.full_name,
+    newly_archived = False
+    if event.archived_at is None:
+        newly_archived = True
+        archived_at = datetime.now(UTC)
+        event.archived_at = archived_at
+        db.execute(
+            update(Task)
+            .where(Task.event_id == event.id, Task.archived_at.is_(None))
+            .values(archived_at=archived_at)
         )
-    for participant in event.participants:
-        p_user = participant.user
-        if p_user is not None and p_user.is_active and p_user.id != current_user.id:
-            recipients[p_user.id] = (p_user.email, p_user.full_name)
-
-    participant_notification_ids = sorted(
-        {
+        cancellation_recipients = {
             participant.user_id
             for participant in event.participants
             if participant.user_id != current_user.id
-        },
-        key=str,
-    )
-    if participant_notification_ids:
-        notify_users(
+        }
+        if event.created_by_id != current_user.id:
+            cancellation_recipients.add(event.created_by_id)
+        if cancellation_recipients:
+            notify_users(
+                db,
+                workspace_id=event.workspace_id,
+                user_ids=sorted(cancellation_recipients, key=str),
+                notification_type=NotificationType.EVENT_CANCELLED,
+                title=f"Event cancelled: {event.title}",
+                message=(
+                    f"{current_user.full_name} cancelled event "
+                    f"\"{event.title}\"."
+                ),
+                related_entity_type="event",
+                related_entity_id=str(event.id),
+                exclude_user_ids=[current_user.id],
+                dedupe_key_prefix=f"event-cancelled:{event.id}",
+            )
+        record_audit(
             db,
             workspace_id=event.workspace_id,
-            user_ids=participant_notification_ids,
-            notification_type=NotificationType.EVENT_CANCELLED,
-            title=f"Event cancelled: {captured_title}",
-            message=(
-                f"{current_user.full_name} cancelled event "
-                f"\"{captured_title}\"."
-            ),
-            related_entity_type="event",
-            related_entity_id=str(captured_event_id),
-            exclude_user_ids=[current_user.id],
-            dedupe_key_prefix=f"event-cancelled:{captured_event_id}",
+            actor_id=current_user.id,
+            action="event.archived",
+            entity_type="event",
+            entity_id=str(event.id),
+            summary=f'Archived event "{event.title}"',
         )
+        db.add(event)
+        db.commit()
 
-    # Explicitly unlink tasks and notes so SQLite and PostgreSQL behave identically.
-    db.execute(
-        update(Task).where(Task.event_id == event.id).values(event_id=None)
-    )
-    db.execute(
-        update(Note).where(Note.event_id == event.id).values(event_id=None)
-    )
-    db.delete(event)
-    db.commit()
-
-    email_service = EmailService()
-    for uid, (recipient_email, recipient_name) in recipients.items():
-        cancel_mail = email_service.build_event_cancelled_email(
-            recipient_name=recipient_name,
-            event_title=captured_title,
-            event_date=date_label,
-            event_time=time_label,
-            cancelled_by_name=current_user.full_name,
-            workspace_name=workspace_name,
+    refreshed = _load_event_for_user_or_404(db, event.id, current_user)
+    if newly_archived:
+        workspace = db.get(Workspace, refreshed.workspace_id)
+        workspace_name = workspace.name if workspace else "Workspace"
+        date_label, time_label = format_event_schedule(
+            refreshed.starts_at, refreshed.ends_at, refreshed.timezone
         )
-        email_service.enqueue_email(
+        email_service = EmailService()
+        email_recipients: dict[UUID, User] = {}
+        if (
+            refreshed.created_by is not None
+            and refreshed.created_by.is_active
+            and refreshed.created_by.id != current_user.id
+        ):
+            email_recipients[refreshed.created_by.id] = refreshed.created_by
+        for participant in refreshed.participants:
+            participant_user = participant.user
+            if (
+                participant_user is not None
+                and participant_user.is_active
+                and participant_user.id != current_user.id
+            ):
+                email_recipients[participant_user.id] = participant_user
+        for uid, recipient_user in email_recipients.items():
+            cancelled_mail = email_service.build_event_cancelled_email(
+                recipient_name=recipient_user.full_name,
+                event_title=refreshed.title,
+                event_date=date_label,
+                event_time=time_label,
+                cancelled_by_name=current_user.full_name,
+                workspace_name=workspace_name,
+            )
+            email_service.enqueue_email(
+                db,
+                recipient=recipient_user.email,
+                rendered=cancelled_mail,
+                category="calendar",
+                user_id=uid,
+                idempotency_key=f"event-cancelled:{refreshed.id}:{uid}",
+            )
+
+    stats = event_task_stats_map(
+        db, [refreshed.id], workspace_id=refreshed.workspace_id
+    )
+    return serialize_event(refreshed, stats)
+
+
+def restore_event(
+    db: Session, event_id: UUID, current_user: User
+) -> EventResponse:
+    """Restore an event and linked tasks not archived by another parent (owner only)."""
+    event = _load_event_for_user_or_404(
+        db, event_id, current_user, for_update=True
+    )
+    ensure_workspace_capability(
+        db, event.workspace_id, current_user.id, Capability.EVENT_ARCHIVE
+    )
+    if event.archived_at is not None:
+        event.archived_at = None
+        archived_project_ids = set(
+            db.scalars(
+                select(Project.id).where(Project.archived_at.is_not(None))
+            ).all()
+        )
+        linked_tasks = db.scalars(
+            select(Task).where(
+                Task.event_id == event.id,
+                Task.archived_at.is_not(None),
+            )
+        ).all()
+        for task in linked_tasks:
+            if task.project_id is not None and task.project_id in archived_project_ids:
+                continue
+            task.archived_at = None
+            db.add(task)
+        record_audit(
             db,
-            recipient=recipient_email,
-            rendered=cancel_mail,
-            category="calendar",
-            user_id=uid,
-            idempotency_key=f"event-cancelled:{captured_event_id}:{uid}",
+            workspace_id=event.workspace_id,
+            actor_id=current_user.id,
+            action="event.restored",
+            entity_type="event",
+            entity_id=str(event.id),
+            summary=f'Restored event "{event.title}"',
         )
+        db.add(event)
+        db.commit()
+
+    refreshed = _load_event_for_user_or_404(db, event.id, current_user)
+    stats = event_task_stats_map(
+        db, [refreshed.id], workspace_id=refreshed.workspace_id
+    )
+    return serialize_event(refreshed, stats)
+
+
+def delete_event(db: Session, event_id: UUID, current_user: User) -> None:
+    """Events can never be deleted by any role."""
+    _load_event_for_user_or_404(db, event_id, current_user)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Events cannot be deleted.",
+    )

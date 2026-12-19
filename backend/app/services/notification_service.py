@@ -166,23 +166,36 @@ def notify_users(
             select(User).where(User.id.in_(unique_ids), User.is_active.is_(True))
         ).all()
     }
-    member_ids: set[UUID] = set()
+    member_roles: dict[UUID, WorkspaceRole] = {}
     if require_membership:
-        member_ids = set(
-            db.scalars(
-                select(WorkspaceMember.user_id).where(
+        member_roles = {
+            user_id: role
+            for user_id, role in db.execute(
+                select(WorkspaceMember.user_id, WorkspaceMember.role).where(
                     WorkspaceMember.workspace_id == workspace_id,
                     WorkspaceMember.user_id.in_(unique_ids),
                 )
             ).all()
-        )
+        }
+
+    task_notification_types = {
+        NotificationType.TASK_ASSIGNED,
+        NotificationType.TASK_COMPLETED,
+        NotificationType.TASK_DUE_SOON,
+        NotificationType.TASK_OVERDUE,
+    }
 
     created: list[Notification] = []
     for uid in unique_ids:
         user = users.get(uid)
         if user is None or not user.is_active:
             continue
-        if require_membership and uid not in member_ids:
+        if require_membership and uid not in member_roles:
+            continue
+        if (
+            notification_type in task_notification_types
+            and member_roles.get(uid) == WorkspaceRole.VIEWER
+        ):
             continue
         dedupe_key = f"{dedupe_key_prefix}:{uid}" if dedupe_key_prefix else None
         if dedupe_key:

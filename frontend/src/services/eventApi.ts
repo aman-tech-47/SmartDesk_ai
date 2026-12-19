@@ -23,6 +23,9 @@ function buildQuery(params: EventQueryParams): string {
   if (params.to_date) {
     searchParams.set("to_date", params.to_date);
   }
+  if (params.archived) {
+    searchParams.set("archived", "true");
+  }
   if (params.page && params.page > 1) {
     searchParams.set("page", String(params.page));
   }
@@ -58,9 +61,15 @@ export const eventApi = {
     });
   },
 
-  remove(eventId: string): Promise<void> {
-    return apiRequest<void>(`/events/${eventId}`, {
-      method: "DELETE",
+  archive(eventId: string): Promise<WorkspaceEvent> {
+    return apiRequest<WorkspaceEvent>(`/events/${eventId}/archive`, {
+      method: "POST",
+    });
+  },
+
+  restore(eventId: string): Promise<WorkspaceEvent> {
+    return apiRequest<WorkspaceEvent>(`/events/${eventId}/restore`, {
+      method: "POST",
     });
   },
 };

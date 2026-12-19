@@ -51,7 +51,7 @@ def get_dashboard_summary(
                 ),
                 0,
             ),
-        ).where(Task.workspace_id == workspace_id)
+        ).where(Task.workspace_id == workspace_id, Task.archived_at.is_(None))
     ).one()
 
     counts = DashboardTaskCounts(
@@ -65,6 +65,7 @@ def get_dashboard_summary(
 
     deadline_conditions = [
         Task.workspace_id == workspace_id,
+        Task.archived_at.is_(None),
         Task.due_date.is_not(None),
         Task.due_date >= now_utc,
         Task.status != TaskStatus.COMPLETED,
@@ -88,6 +89,7 @@ def get_dashboard_summary(
         )
         .where(
             Project.workspace_id == workspace_id,
+            Project.archived_at.is_(None),
             Project.status.in_([ProjectStatus.ACTIVE, ProjectStatus.PLANNED]),
         )
         .order_by(
@@ -103,6 +105,7 @@ def get_dashboard_summary(
 
     event_conditions = [
         Event.workspace_id == workspace_id,
+        Event.archived_at.is_(None),
         Event.ends_at >= now_utc,
     ]
     if range_days is not None:

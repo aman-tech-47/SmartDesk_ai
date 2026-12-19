@@ -53,7 +53,14 @@ function EventDateChip({ iso }: { iso: string }) {
 export function DashboardPage() {
   const { user } = useAuth();
   const { activeWorkspace } = useWorkspace();
-  const { canCreateResources, canWriteResources } = usePermissions();
+  const {
+    canCreateTasks,
+    canCreateProjects,
+    canCreateEvents,
+    canWriteResources,
+  } = usePermissions();
+  const canCreateResources =
+    canCreateTasks || canCreateProjects || canCreateEvents;
 
   const [rangeDays, setRangeDays] = useState<string>("");
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -127,33 +134,39 @@ export function DashboardPage() {
           </select>
           {canCreateResources && (
             <>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setCreateProjectOpen(true)}
-                disabled={!activeWorkspace}
-              >
-                <FolderKanban size={15} aria-hidden="true" />
-                <span>Create Project</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => setCreateEventOpen(true)}
-                disabled={!activeWorkspace}
-              >
-                <Sparkles size={15} aria-hidden="true" />
-                <span>Create Event</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setCreateTaskOpen(true)}
-                disabled={!activeWorkspace}
-              >
-                <Plus size={16} aria-hidden="true" />
-                <span>Create Task</span>
-              </button>
+              {canCreateProjects && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setCreateProjectOpen(true)}
+                  disabled={!activeWorkspace}
+                >
+                  <FolderKanban size={15} aria-hidden="true" />
+                  <span>Create Project</span>
+                </button>
+              )}
+              {canCreateEvents && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setCreateEventOpen(true)}
+                  disabled={!activeWorkspace}
+                >
+                  <Sparkles size={15} aria-hidden="true" />
+                  <span>Create Event</span>
+                </button>
+              )}
+              {canCreateTasks && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setCreateTaskOpen(true)}
+                  disabled={!activeWorkspace}
+                >
+                  <Plus size={16} aria-hidden="true" />
+                  <span>Create Task</span>
+                </button>
+              )}
             </>
           )}
         </div>
@@ -335,7 +348,7 @@ export function DashboardPage() {
                   title="No upcoming deadlines"
                   description="Tasks with future due dates will appear here so nothing slips through the cracks."
                   action={
-                    canCreateResources ? (
+                    canCreateTasks ? (
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
@@ -401,7 +414,7 @@ export function DashboardPage() {
                   title="No upcoming events"
                   description="Plan workshops, meetings, or trips and track preparation tasks."
                   action={
-                    canCreateResources ? (
+                    canCreateEvents ? (
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
@@ -462,7 +475,7 @@ export function DashboardPage() {
                 title="No active projects"
                 description="Group related tasks into a project to track shared goals and progress."
                 action={
-                  canCreateResources ? (
+                  canCreateProjects ? (
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"

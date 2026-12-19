@@ -1,4 +1,5 @@
 from app.db.session import Base
+from app.models.audit_log import AuditLog
 from app.models.auth_action_token import AuthActionToken, AuthTokenPurpose
 from app.models.email_log import EmailLog, EmailLogStatus
 from app.models.event import Event, EventParticipant
@@ -19,6 +20,7 @@ from app.models.workspace import (
 )
 
 __all__ = [
+    "AuditLog",
     "AuthActionToken",
     "AuthTokenPurpose",
     "Base",

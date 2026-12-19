@@ -4,7 +4,6 @@ import {
   Pencil,
   Plus,
   Search,
-  Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -72,10 +71,11 @@ function parseDueParam(raw: string | null): TaskDueFilter | "" {
 export function TasksPage() {
   const { activeWorkspace } = useWorkspace();
   const {
-    canCreateResources,
-    canEditResources,
-    canDeleteResources,
-    canWriteResources,
+    role,
+    userId,
+    canCreateTasks,
+    canEditTaskDetails,
+    canChangeTaskStatus,
   } = usePermissions();
   const permissionError = usePermissionErrorHandler();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -121,7 +121,7 @@ export function TasksPage() {
     if (paramStatus) setStatusFilter(paramStatus);
     if (paramDue) setDueFilter(paramDue);
     if (shouldOpenNew) {
-      if (canCreateResources) {
+      if (canCreateTasks) {
         setEditingTask(null);
         setModalOpen(true);
       }
@@ -129,7 +129,7 @@ export function TasksPage() {
       next.delete("new");
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams, canCreateResources]);
+  }, [searchParams, setSearchParams, canCreateTasks]);
 
   const loadWorkspaceLists = useCallback(async () => {
     if (!activeWorkspace) return;
@@ -217,7 +217,8 @@ export function TasksPage() {
   };
 
   const handleToggleComplete = async (task: Task) => {
-    if (!canEditResources) return;
+    if (!canChangeTaskStatus(task)) return;
+    if (task.status !== "completed" && task.status !== "in_progress") return;
     setBusyTaskId(task.id);
     setFeedback(null);
     setError(null);
@@ -238,33 +239,14 @@ export function TasksPage() {
     }
   };
 
-  const handleDeleteTask = async (task: Task) => {
-    if (!canDeleteResources) return;
-    if (!window.confirm(`Delete task "${task.title}"? This cannot be undone.`)) {
-      return;
-    }
-    setBusyTaskId(task.id);
-    setFeedback(null);
-    setError(null);
-    try {
-      await taskApi.remove(task.id);
-      setFeedback(`Deleted task "${task.title}".`);
-      await loadTasks();
-    } catch (err) {
-      setError(permissionError(err, "Could not delete task."));
-    } finally {
-      setBusyTaskId(null);
-    }
-  };
-
   const openCreateModal = () => {
-    if (!canCreateResources) return;
+    if (!canCreateTasks) return;
     setEditingTask(null);
     setModalOpen(true);
   };
 
   const openEditModal = (task: Task) => {
-    if (!canEditResources) return;
+    if (!canEditTaskDetails(task)) return;
     setEditingTask(task);
     setModalOpen(true);
   };
@@ -279,6 +261,10 @@ export function TasksPage() {
   };
 
   const tasks = tasksData?.items ?? [];
+  const showActions = tasks.some((task) => canEditTaskDetails(task));
+  const assignableFilterMembers = members.filter(
+    (member) => member.user_id !== userId && member.role !== "viewer"
+  );
 
   return (
     <div>
@@ -296,7 +282,7 @@ export function TasksPage() {
               {tasksData.total} task{tasksData.total === 1 ? "" : "s"}
             </span>
           )}
-          {canCreateResources && (
+          {canCreateTasks && (
             <button
               type="button"
               className="btn btn-primary"
@@ -323,7 +309,7 @@ export function TasksPage() {
       )}
 
       {error && <ErrorAlert message={error} onRetry={() => void loadTasks()} />}
-      {!canWriteResources && activeWorkspace && <ReadOnlyNotice />}
+      {role === "viewer" && activeWorkspace && <ReadOnlyNotice />}
 
       <div className="card filters-card">
         <div className="filters-grid">
@@ -387,8 +373,8 @@ export function TasksPage() {
               }}
             >
               <option value="">All assignees</option>
-              <option value="me">Assigned to me</option>
-              {members.map((member) => (
+              {role !== "viewer" && <option value="me">Assigned to me</option>}
+              {assignableFilterMembers.map((member) => (
                 <option key={member.user_id} value={member.user_id}>
                   {member.full_name}
                 </option>
@@ -482,7 +468,7 @@ export function TasksPage() {
             title="No tasks yet"
             description="Create your first task to start tracking deadlines and responsibilities in this workspace."
             action={
-              canCreateResources ? (
+              canCreateTasks ? (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -511,7 +497,7 @@ export function TasksPage() {
                   <th>Priority</th>
                   <th>Due Date</th>
                   <th>Assignee</th>
-                  {canWriteResources && (
+                  {showActions && (
                     <th style={{ textAlign: "right" }}>Actions</th>
                   )}
                 </tr>
@@ -520,13 +506,17 @@ export function TasksPage() {
                 {tasks.map((task) => {
                   const isCompleted = task.status === "completed";
                   const isBusy = busyTaskId === task.id;
+                  const canToggle =
+                    canChangeTaskStatus(task) &&
+                    (task.status === "completed" ||
+                      task.status === "in_progress");
                   return (
                     <tr key={task.id}>
                       <td>
                         <input
                           type="checkbox"
                           checked={isCompleted}
-                          disabled={isBusy || !canEditResources}
+                          disabled={isBusy || !canToggle}
                           onChange={() => void handleToggleComplete(task)}
                           aria-label={`Mark ${task.title} as ${
                             isCompleted ? "incomplete" : "complete"
@@ -603,10 +593,10 @@ export function TasksPage() {
                           <span className="text-muted-sm">Unassigned</span>
                         )}
                       </td>
-                      {canWriteResources && (
+                      {showActions && (
                         <td>
                           <div className="row-actions">
-                            {canEditResources && (
+                            {canEditTaskDetails(task) && (
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-sm row-action-btn"
@@ -616,18 +606,6 @@ export function TasksPage() {
                                 disabled={isBusy}
                               >
                                 <Pencil size={15} />
-                              </button>
-                            )}
-                            {canDeleteResources && (
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm text-danger row-action-btn"
-                                onClick={() => void handleDeleteTask(task)}
-                                aria-label={`Delete ${task.title}`}
-                                title="Delete task"
-                                disabled={isBusy}
-                              >
-                                <Trash2 size={15} />
                               </button>
                             )}
                           </div>

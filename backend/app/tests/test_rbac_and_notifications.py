@@ -360,7 +360,7 @@ def test_viewer_is_read_only_and_cross_workspace_access_is_denied(
     event_start = (now + timedelta(days=2)).isoformat()
     event_end = (now + timedelta(days=2, hours=1)).isoformat()
 
-    # Owner creates shared resources; Member can edit/delete them workspace-wide
+    # Owner creates shared resources; Member cannot edit resources created by others
     task = client.post(
         "/api/v1/tasks",
         json={"workspace_id": ws_id, "title": "Owner task"},
@@ -390,20 +390,42 @@ def test_viewer_is_read_only_and_cross_workspace_access_is_denied(
 
     assert client.patch(
         f"/api/v1/tasks/{task['id']}", json={"title": "Member edited"}, headers=member_h
-    ).status_code == 200
+    ).status_code == 403
     assert client.patch(
         f"/api/v1/projects/{project['id']}",
         json={"name": "Member edited project"},
         headers=member_h,
-    ).status_code == 200
+    ).status_code == 403
     assert client.patch(
         f"/api/v1/events/{event['id']}",
         json={"title": "Member edited event"},
         headers=member_h,
-    ).status_code == 200
+    ).status_code == 403
     assert client.patch(
         f"/api/v1/notes/{note['id']}",
         json={"title": "Member edited note"},
+        headers=member_h,
+    ).status_code == 403
+
+    # A Member assignee can move an assigned task through the workflow
+    assigned_task = client.post(
+        "/api/v1/tasks",
+        json={
+            "workspace_id": ws_id,
+            "title": "Assignee workflow",
+            "status": "in_progress",
+            "assignee_id": _user_id(member),
+        },
+        headers=owner_h,
+    ).json()
+    assert client.patch(
+        f"/api/v1/tasks/{assigned_task['id']}",
+        json={"status": "completed"},
+        headers=member_h,
+    ).status_code == 200
+    assert client.patch(
+        f"/api/v1/tasks/{assigned_task['id']}",
+        json={"status": "todo"},
         headers=member_h,
     ).status_code == 200
 
@@ -416,8 +438,8 @@ def test_viewer_is_read_only_and_cross_workspace_access_is_denied(
     assert client.get(f"/api/v1/projects/{project['id']}", headers=viewer_h).status_code == 200
     assert client.get(f"/api/v1/events?workspace_id={ws_id}", headers=viewer_h).status_code == 200
     assert client.get(f"/api/v1/events/{event['id']}", headers=viewer_h).status_code == 200
-    assert client.get(f"/api/v1/notes?workspace_id={ws_id}", headers=viewer_h).status_code == 200
-    assert client.get(f"/api/v1/notes/{note['id']}", headers=viewer_h).status_code == 200
+    assert client.get(f"/api/v1/notes?workspace_id={ws_id}", headers=viewer_h).status_code == 403
+    assert client.get(f"/api/v1/notes/{note['id']}", headers=viewer_h).status_code == 403
     assert client.get(
         f"/api/v1/dashboard/summary?workspace_id={ws_id}", headers=viewer_h
     ).status_code == 200
@@ -629,6 +651,13 @@ def test_workspace_and_task_notification_rules(client: TestClient, db_session: S
     ).status_code == 403
     assert len(_notifications_for(db_session, member, ws_id)) == count_before
 
+    # Restore member role to test task notifications
+    assert client.patch(
+        f"/api/v1/workspaces/{ws_id}/members/{_user_id(member)}",
+        json={"role": "member"},
+        headers=owner_h,
+    ).status_code == 200
+
     # Task assignment and reassignment notifications
     task = client.post(
         "/api/v1/tasks",
@@ -676,6 +705,7 @@ def test_workspace_and_task_notification_rules(client: TestClient, db_session: S
         json={
             "workspace_id": ws_id,
             "title": "Complete me",
+            "status": "in_progress",
             "assignee_id": _user_id(member),
         },
         headers=owner_h,
@@ -713,6 +743,7 @@ def test_workspace_and_task_notification_rules(client: TestClient, db_session: S
         json={
             "workspace_id": ws_id,
             "title": "Same creator assignee",
+            "status": "in_progress",
             "assignee_id": _user_id(member),
         },
         headers=_headers(member["access_token"]),
@@ -725,6 +756,11 @@ def test_workspace_and_task_notification_rules(client: TestClient, db_session: S
         headers=_headers(member["access_token"]),
     ).status_code == 200
     assert len(_notifications_for(db_session, member, ws_id)) == before_same
+    assert client.patch(
+        f"/api/v1/tasks/{same_user_task['id']}",
+        json={"status": "todo"},
+        headers=owner_h,
+    ).status_code == 200
     assert client.patch(
         f"/api/v1/tasks/{same_user_task['id']}",
         json={"status": "in_progress"},
@@ -823,19 +859,24 @@ def test_project_and_event_notification_rules(client: TestClient, db_session: Se
         "project_member_added"
     ]
 
-    # Status change by member -> creator + other members, actor excluded
+    # Member cannot change project status; Owner change notifies project members
     assert client.patch(
         f"/api/v1/projects/{project['id']}",
         json={"status": "planned"},
         headers=member_h,
+    ).status_code == 403
+    assert client.patch(
+        f"/api/v1/projects/{project['id']}",
+        json={"status": "planned"},
+        headers=owner_h,
     ).status_code == 200
-    assert "project_status_changed" in [
+    assert "project_status_changed" not in [
         n.type for n in _notifications_for(db_session, owner, ws_id)
     ]
     assert "project_status_changed" in [
         n.type for n in _notifications_for(db_session, member2, ws_id)
     ]
-    assert "project_status_changed" not in [
+    assert "project_status_changed" in [
         n.type for n in _notifications_for(db_session, member, ws_id)
     ]
     # Project completed -> completed notification, actor excluded
@@ -857,11 +898,11 @@ def test_project_and_event_notification_rules(client: TestClient, db_session: Se
     count_before = len(_notifications_for(db_session, member, ws_id))
     assert client.patch(
         f"/api/v1/projects/{project['id']}",
-        json={"due_date": "2020-01-01"},
+        json={"name": "Member blocked rename"},
         headers=member_h,
-    ).status_code in (200, 422)
-    if client.get(f"/api/v1/projects/{project['id']}", headers=owner_h).json()["due_date"] == "2020-01-01":
-        pass
+    ).status_code == 403
+    assert len(_notifications_for(db_session, member, ws_id)) == count_before
+    assert count_before >= 0
 
     # Events: creator is not a participant -> creator gets no event notifications
     event_start = (datetime.now(UTC) + timedelta(days=4)).isoformat()
@@ -914,11 +955,24 @@ def test_project_and_event_notification_rules(client: TestClient, db_session: Se
         [n for n in _notifications_for(db_session, member, ws_id) if n.related_entity_id == event["id"]]
     ) == member_event_count
 
-    # Update details by participant member -> member2 gets updated, actor excluded, creator still excluded
+    # Member cannot edit event details
+    member_event_count_before = len(
+        [n for n in _notifications_for(db_session, member, ws_id) if n.related_entity_id == event["id"]]
+    )
+    assert client.patch(
+        f"/api/v1/events/{event['id']}",
+        json={"title": "Member blocked event"},
+        headers=member_h,
+    ).status_code == 403
+    assert len(
+        [n for n in _notifications_for(db_session, member, ws_id) if n.related_entity_id == event["id"]]
+    ) == member_event_count_before
+
+    # Owner updates details -> member2 gets updated, actor excluded
     assert client.patch(
         f"/api/v1/events/{event['id']}",
         json={"title": "Updated Notify Event"},
-        headers=member_h,
+        headers=owner_h,
     ).status_code == 200
     assert "event_updated" in [
         n.type for n in _notifications_for(db_session, member2, ws_id)
@@ -938,10 +992,13 @@ def test_project_and_event_notification_rules(client: TestClient, db_session: Se
     ).status_code == 422
     assert len(_notifications_for(db_session, member2, ws_id)) == count_before_fail
 
-    # Cancel event -> participants notified, actor and nonparticipant creator excluded
+    # Events cannot be deleted; owner archives (cancels) event and participants are notified
     assert client.delete(
         f"/api/v1/events/{event['id']}", headers=owner_h
-    ).status_code == 204
+    ).status_code == 403
+    assert client.post(
+        f"/api/v1/events/{event['id']}/archive", headers=owner_h
+    ).status_code == 200
     for auth in (member, member2):
         assert "event_cancelled" in [
             n.type for n in _notifications_for(db_session, auth, ws_id)

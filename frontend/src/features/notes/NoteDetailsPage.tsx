@@ -5,7 +5,6 @@ import { useWorkspace } from "../../app/WorkspaceContext";
 import { usePermissionErrorHandler, usePermissions } from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
-import { ReadOnlyNotice } from "../../components/ui/PermissionNotice";
 import { ApiError } from "../../services/apiClient";
 import { noteApi } from "../../services/noteApi";
 import type { Note } from "../../types/api";
@@ -15,11 +14,7 @@ export function NoteDetailsPage() {
   const { noteId } = useParams<{ noteId: string }>();
   const navigate = useNavigate();
   const { activeWorkspace } = useWorkspace();
-  const {
-    canEditResources,
-    canDeleteResources,
-    canWriteResources,
-  } = usePermissions();
+  const { role, canEditNote, canDeleteNote } = usePermissions();
   const permissionError = usePermissionErrorHandler();
 
   const [note, setNote] = useState<Note | null>(null);
@@ -53,7 +48,7 @@ export function NoteDetailsPage() {
   }, [loadNote]);
 
   const handleDelete = async () => {
-    if (!note || !canDeleteResources) return;
+    if (!note || !canDeleteNote(note)) return;
     if (!window.confirm(`Delete note "${note.title}"? This cannot be undone.`)) {
       return;
     }
@@ -66,6 +61,20 @@ export function NoteDetailsPage() {
       setDeleting(false);
     }
   };
+
+  if (role === "viewer") {
+    return (
+      <div className="card" style={{ maxWidth: 540 }}>
+        <h1 className="page-title">Notes are not available</h1>
+        <p className="page-description" style={{ marginBottom: 16 }}>
+          Viewers cannot view or manage notes in this workspace.
+        </p>
+        <Link to="/app/dashboard" className="btn btn-primary">
+          Back to Dashboard
+        </Link>
+      </div>
+    );
+  }
 
   if (loading) return <LoadingState label="Loading note..." />;
 
@@ -116,9 +125,9 @@ export function NoteDetailsPage() {
           </p>
         </div>
 
-        {(canEditResources || canDeleteResources) && (
+        {(canEditNote(note) || canDeleteNote(note)) && (
           <div className="page-header-actions">
-            {canEditResources && (
+            {canEditNote(note) && (
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -129,7 +138,7 @@ export function NoteDetailsPage() {
                 <span>Edit Note</span>
               </button>
             )}
-            {canDeleteResources && (
+            {canDeleteNote(note) && (
               <button
                 type="button"
                 className="btn btn-danger"
@@ -158,7 +167,11 @@ export function NoteDetailsPage() {
       )}
 
       {error && <ErrorAlert message={error} />}
-      {!canWriteResources && activeWorkspace && <ReadOnlyNotice />}
+      {activeWorkspace && !canEditNote(note) && !canDeleteNote(note) && (
+        <div className="text-muted-sm" style={{ marginBottom: 14 }}>
+          Only the note creator can edit or delete this note.
+        </div>
+      )}
 
       <div className="task-detail-grid">
         <div className="card">
@@ -205,7 +218,7 @@ export function NoteDetailsPage() {
         </div>
       </div>
 
-      {canEditResources && (
+      {canEditNote(note) && (
         <NoteFormModal
           isOpen={editOpen}
           workspaceId={note.workspace_id}

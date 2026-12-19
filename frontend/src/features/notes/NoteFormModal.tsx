@@ -32,8 +32,10 @@ export function NoteFormModal({
   onSaved,
 }: NoteFormModalProps) {
   const isEdit = Boolean(note);
-  const { canCreateResources, canEditResources } = usePermissions();
-  const canSave = isEdit ? canEditResources : canCreateResources;
+  const { canCreateNotes, canEditNote } = usePermissions();
+  const canSave = isEdit
+    ? Boolean(note && canEditNote(note))
+    : canCreateNotes;
 
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
@@ -213,11 +215,13 @@ export function NoteFormModal({
               onChange={(e) => setProjectId(e.target.value)}
             >
               <option value="">None</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
+              {projects
+                .filter((p) => !p.is_archived || p.id === projectId)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
             </select>
           </div>
 
@@ -232,11 +236,13 @@ export function NoteFormModal({
               onChange={(e) => setEventId(e.target.value)}
             >
               <option value="">None</option>
-              {events.map((ev) => (
-                <option key={ev.id} value={ev.id}>
-                  {ev.title}
-                </option>
-              ))}
+              {events
+                .filter((ev) => !ev.is_archived || ev.id === eventId)
+                .map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.title}
+                  </option>
+                ))}
             </select>
           </div>
         </div>

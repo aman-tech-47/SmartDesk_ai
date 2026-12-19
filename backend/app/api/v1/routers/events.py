@@ -17,10 +17,12 @@ from app.schemas.event import (
     EventUpdateRequest,
 )
 from app.services.event_service import (
+    archive_event,
     create_event,
     delete_event,
     get_event_detail,
     list_events,
+    restore_event,
     update_event,
 )
 
@@ -34,8 +36,10 @@ def get_events(
     time_filter: EventTimeFilter = Query(default="all"),
     from_date: datetime | None = Query(default=None),
     to_date: datetime | None = Query(default=None),
+    archived: bool = Query(default=False),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
     _: WorkspaceMember = Depends(require_workspace_member),
     db: Session = Depends(get_db),
 ) -> EventListResponse:
@@ -43,10 +47,12 @@ def get_events(
     return list_events(
         db,
         workspace_id,
+        current_user,
         search=search,
         time_filter=time_filter,
         from_date=from_date,
         to_date=to_date,
+        archived=archived,
         page=page,
         page_size=page_size,
     )
@@ -83,12 +89,32 @@ def patch_event(
     return update_event(db, event_id, current_user, payload)
 
 
+@router.post("/{event_id}/archive", response_model=EventResponse)
+def post_archive_event(
+    event_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> EventResponse:
+    """Archive an event and its linked preparation tasks (owner only)."""
+    return archive_event(db, event_id, current_user)
+
+
+@router.post("/{event_id}/restore", response_model=EventResponse)
+def post_restore_event(
+    event_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> EventResponse:
+    """Restore an archived event and eligible tasks (owner only)."""
+    return restore_event(db, event_id, current_user)
+
+
 @router.delete("/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_event(
     event_id: UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
-    """Delete an event while retaining and unlinking its preparation tasks."""
+    """Events cannot be deleted."""
     delete_event(db, event_id, current_user)
     return None

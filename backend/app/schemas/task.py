@@ -125,6 +125,8 @@ class TaskResponse(BaseModel):
     event: TaskEventSummary | None
     created_by: TaskUserSummary
     is_overdue: bool
+    is_archived: bool
+    archived_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
