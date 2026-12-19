@@ -195,6 +195,7 @@ def run_scheduled_reminders(
         .where(
             Task.due_date.is_not(None),
             Task.status != TaskStatus.COMPLETED,
+            Task.archived_at.is_(None),
         )
     ).all()
 
@@ -209,6 +210,7 @@ def run_scheduled_reminders(
         )
         .where(
             Project.due_date.is_not(None),
+            Project.archived_at.is_(None),
             Project.status.in_([ProjectStatus.PLANNED, ProjectStatus.ACTIVE]),
         )
     ).all()
@@ -224,6 +226,7 @@ def run_scheduled_reminders(
         .where(
             Event.starts_at > current,
             Event.starts_at <= event_window_end,
+            Event.archived_at.is_(None),
         )
     ).all()
     ws_ids.update(e.workspace_id for e in upcoming_events)

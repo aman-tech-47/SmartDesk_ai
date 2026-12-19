@@ -13,6 +13,7 @@ import { RegisterPage } from "../features/auth/RegisterPage";
 import { ResetPasswordPage } from "../features/auth/ResetPasswordPage";
 import { VerifyEmailPage } from "../features/auth/VerifyEmailPage";
 import { NotFoundPage } from "../features/common/NotFoundPage";
+import { AuditHistoryPage } from "../features/audit/AuditHistoryPage";
 import { CalendarPage } from "../features/calendar/CalendarPage";
 import { DashboardPage } from "../features/dashboard/DashboardPage";
 import { EventDetailsPage } from "../features/events/EventDetailsPage";
@@ -134,6 +135,7 @@ export function AppRoutes() {
         <Route path="notes/:noteId" element={<NoteDetailsPage />} />
         <Route path="team" element={<TeamPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
+        <Route path="audit" element={<AuditHistoryPage />} />
         <Route path="reports" element={<ReportsPage />} />
         <Route path="profile" element={<ProfilePage />} />
         <Route path="settings" element={<SettingsPage />} />

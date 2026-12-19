@@ -7,6 +7,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from app.models.audit_log import AuditLog
 from app.models.event import Event, EventParticipant
 from app.models.note import Note
 from app.models.notification import Notification, NotificationType
@@ -37,6 +38,7 @@ from app.schemas.workspace import (
     WorkspaceResponse,
     WorkspaceUpdateRequest,
 )
+from app.services.audit_service import record_audit
 from app.services.email import EmailService
 from app.services.locking import acquire_sqlite_write_lock
 from app.services.notification_service import (
@@ -522,6 +524,18 @@ def accept_invitation(
         )
         db.add(membership)
         db.flush()
+        record_audit(
+            db,
+            workspace_id=invitation.workspace_id,
+            actor_id=current_user.id,
+            action="workspace.member_joined",
+            entity_type="user",
+            entity_id=str(current_user.id),
+            summary=(
+                f"{current_user.full_name} joined the workspace as "
+                f"{membership.role.value}"
+            ),
+        )
     else:
         membership = existing_member
 
@@ -711,6 +725,18 @@ def update_member_role(
         related_entity_id=str(workspace.id),
         exclude_user_ids=[actor.user_id],
     )
+    record_audit(
+        db,
+        workspace_id=workspace.id,
+        actor_id=actor.user_id,
+        action="workspace.role_changed",
+        entity_type="user",
+        entity_id=str(target_user_id),
+        summary=(
+            f"Changed member role from {previous_role.value} to "
+            f"{payload.role.value}"
+        ),
+    )
     db.commit()
     db.refresh(target_membership)
 
@@ -804,6 +830,18 @@ def remove_workspace_member(
         exclude_user_ids=[actor.user_id],
         require_membership=False,
         dedupe_key_prefix=f"workspace-member-removed:{target_membership_id}",
+    )
+    record_audit(
+        db,
+        workspace_id=workspace.id,
+        actor_id=actor.user_id,
+        action="workspace.member_removed",
+        entity_type="user",
+        entity_id=str(target_user_id),
+        summary=(
+            f"Removed {target_user.full_name if target_user else 'a member'} "
+            f"from the workspace"
+        ),
     )
     db.commit()
 
@@ -947,6 +985,15 @@ def transfer_workspace_ownership(
             related_entity_type="workspace",
             related_entity_id=str(workspace.id),
         )
+        record_audit(
+            db,
+            workspace_id=workspace.id,
+            actor_id=actor.user_id,
+            action="workspace.ownership_transferred",
+            entity_type="workspace",
+            entity_id=str(workspace.id),
+            summary=f"Transferred ownership to {new_owner_user.full_name}",
+        )
         db.commit()
     except Exception:
         db.rollback()
@@ -980,6 +1027,7 @@ def delete_workspace(db: Session, membership: WorkspaceMember) -> None:
     event_ids = select(Event.id).where(Event.workspace_id == ws_id)
     project_ids = select(Project.id).where(Project.workspace_id == ws_id)
 
+    db.execute(delete(AuditLog).where(AuditLog.workspace_id == ws_id))
     db.execute(delete(Notification).where(Notification.workspace_id == ws_id))
     db.execute(delete(WorkspaceInvitation).where(WorkspaceInvitation.workspace_id == ws_id))
     db.execute(delete(Note).where(Note.workspace_id == ws_id))

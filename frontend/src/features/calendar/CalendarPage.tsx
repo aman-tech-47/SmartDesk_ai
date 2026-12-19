@@ -77,7 +77,12 @@ function formatTimeLabel(iso: string, timezone?: string): string {
 
 export function CalendarPage() {
   const { activeWorkspace } = useWorkspace();
-  const { canCreateResources, canWriteResources } = usePermissions();
+  const {
+    canCreateTasks,
+    canCreateEvents,
+    canWriteResources,
+  } = usePermissions();
+  const canCreateResources = canCreateTasks || canCreateEvents;
   const [searchParams] = useSearchParams();
 
   const initialDate = useMemo(
@@ -246,24 +251,28 @@ export function CalendarPage() {
 
         {canCreateResources && (
           <div className="page-header-actions">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setCreateEventOpen(true)}
-              disabled={!activeWorkspace}
-            >
-              <Plus size={15} aria-hidden="true" />
-              <span>New Event</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => setCreateTaskOpen(true)}
-              disabled={!activeWorkspace}
-            >
-              <Plus size={15} aria-hidden="true" />
-              <span>New Task</span>
-            </button>
+            {canCreateEvents && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setCreateEventOpen(true)}
+                disabled={!activeWorkspace}
+              >
+                <Plus size={15} aria-hidden="true" />
+                <span>New Event</span>
+              </button>
+            )}
+            {canCreateTasks && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setCreateTaskOpen(true)}
+                disabled={!activeWorkspace}
+              >
+                <Plus size={15} aria-hidden="true" />
+                <span>New Task</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -329,20 +338,24 @@ export function CalendarPage() {
             action={
               canCreateResources ? (
                 <div style={{ display: "flex", gap: 8, justifyContent: "center" }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setCreateEventOpen(true)}
-                  >
-                    New Event
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => setCreateTaskOpen(true)}
-                  >
-                    New Task
-                  </button>
+                  {canCreateEvents && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setCreateEventOpen(true)}
+                    >
+                      New Event
+                    </button>
+                  )}
+                  {canCreateTasks && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => setCreateTaskOpen(true)}
+                    >
+                      New Task
+                    </button>
+                  )}
                 </div>
               ) : undefined
             }
@@ -474,20 +487,24 @@ export function CalendarPage() {
               </h2>
               {canCreateResources && (
                 <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setCreateTaskOpen(true)}
-                  >
-                    + Task
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setCreateEventOpen(true)}
-                  >
-                    + Event
-                  </button>
+                  {canCreateTasks && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setCreateTaskOpen(true)}
+                    >
+                      + Task
+                    </button>
+                  )}
+                  {canCreateEvents && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setCreateEventOpen(true)}
+                    >
+                      + Event
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -551,27 +568,27 @@ export function CalendarPage() {
         </div>
       )}
 
-      {activeWorkspace && canCreateResources && (
-        <>
-          <TaskFormModal
-            isOpen={createTaskOpen}
-            workspaceId={activeWorkspace.id}
-            defaultDueDate={selectedKey}
-            onClose={() => setCreateTaskOpen(false)}
-            onSaved={() => {
-              void loadCalendar();
-            }}
-          />
-          <EventFormModal
-            isOpen={createEventOpen}
-            workspaceId={activeWorkspace.id}
-            defaultDate={selectedKey}
-            onClose={() => setCreateEventOpen(false)}
-            onSaved={() => {
-              void loadCalendar();
-            }}
-          />
-        </>
+      {activeWorkspace && canCreateTasks && (
+        <TaskFormModal
+          isOpen={createTaskOpen}
+          workspaceId={activeWorkspace.id}
+          defaultDueDate={selectedKey}
+          onClose={() => setCreateTaskOpen(false)}
+          onSaved={() => {
+            void loadCalendar();
+          }}
+        />
+      )}
+      {activeWorkspace && canCreateEvents && (
+        <EventFormModal
+          isOpen={createEventOpen}
+          workspaceId={activeWorkspace.id}
+          defaultDate={selectedKey}
+          onClose={() => setCreateEventOpen(false)}
+          onSaved={() => {
+            void loadCalendar();
+          }}
+        />
       )}
     </div>
   );

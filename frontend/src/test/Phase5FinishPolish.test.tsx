@@ -112,6 +112,8 @@ const SAMPLE_TASK: Task = {
     email: "alex@example.com",
   },
   is_overdue: false,
+  is_archived: false,
+  archived_at: null,
   created_at: "2026-12-10T00:00:00Z",
   updated_at: "2026-12-10T00:00:00Z",
 };

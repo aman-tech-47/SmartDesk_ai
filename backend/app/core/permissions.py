@@ -18,14 +18,48 @@ class Capability(StrEnum):
     RESOURCE_CREATE = "resource.create"
     RESOURCE_EDIT = "resource.edit"
     RESOURCE_DELETE = "resource.delete"
+    TASK_VIEW = "task.view"
+    TASK_CREATE = "task.create"
+    TASK_EDIT_DETAILS = "task.edit_details"
+    TASK_CHANGE_STATUS = "task.change_status"
+    TASK_REASSIGN = "task.reassign"
+    PROJECT_VIEW = "project.view"
+    PROJECT_CREATE = "project.create"
+    PROJECT_EDIT = "project.edit"
+    PROJECT_MANAGE_MEMBERS = "project.manage_members"
+    PROJECT_CHANGE_STATUS = "project.change_status"
+    PROJECT_ARCHIVE = "project.archive"
+    EVENT_VIEW = "event.view"
+    EVENT_CREATE = "event.create"
+    EVENT_EDIT = "event.edit"
+    EVENT_MANAGE_PARTICIPANTS = "event.manage_participants"
+    EVENT_ARCHIVE = "event.archive"
+    NOTE_VIEW = "note.view"
+    NOTE_CREATE = "note.create"
+    NOTE_EDIT = "note.edit"
+    NOTE_DELETE = "note.delete"
+    AUDIT_VIEW = "audit.view"
 
 
-_VIEW_CAPABILITIES = frozenset({Capability.WORKSPACE_VIEW})
+_VIEW_CAPABILITIES = frozenset(
+    {
+        Capability.WORKSPACE_VIEW,
+        Capability.TASK_VIEW,
+        Capability.PROJECT_VIEW,
+        Capability.EVENT_VIEW,
+        Capability.AUDIT_VIEW,
+    }
+)
 _MEMBER_CAPABILITIES = _VIEW_CAPABILITIES | frozenset(
     {
-        Capability.RESOURCE_CREATE,
-        Capability.RESOURCE_EDIT,
-        Capability.RESOURCE_DELETE,
+        Capability.TASK_CREATE,
+        Capability.TASK_EDIT_DETAILS,
+        Capability.TASK_CHANGE_STATUS,
+        Capability.TASK_REASSIGN,
+        Capability.NOTE_VIEW,
+        Capability.NOTE_CREATE,
+        Capability.NOTE_EDIT,
+        Capability.NOTE_DELETE,
     }
 )
 _ADMIN_CAPABILITIES = _MEMBER_CAPABILITIES | frozenset(
@@ -34,12 +68,21 @@ _ADMIN_CAPABILITIES = _MEMBER_CAPABILITIES | frozenset(
         Capability.WORKSPACE_INVITE_MEMBERS,
         Capability.WORKSPACE_MANAGE_MEMBERS,
         Capability.WORKSPACE_MANAGE_ROLES,
+        Capability.PROJECT_MANAGE_MEMBERS,
+        Capability.PROJECT_CHANGE_STATUS,
+        Capability.EVENT_MANAGE_PARTICIPANTS,
     }
 )
 _OWNER_CAPABILITIES = _ADMIN_CAPABILITIES | frozenset(
     {
         Capability.WORKSPACE_TRANSFER_OWNERSHIP,
         Capability.WORKSPACE_DELETE,
+        Capability.PROJECT_CREATE,
+        Capability.PROJECT_EDIT,
+        Capability.PROJECT_ARCHIVE,
+        Capability.EVENT_CREATE,
+        Capability.EVENT_EDIT,
+        Capability.EVENT_ARCHIVE,
     }
 )
 

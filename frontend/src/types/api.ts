@@ -86,6 +86,8 @@ export interface Task {
   event: TaskEventSummary | null;
   created_by: TaskUserSummary;
   is_overdue: boolean;
+  is_archived: boolean;
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -149,6 +151,8 @@ export interface Project {
   completed_tasks: number;
   progress_percent: number;
   created_by: TaskUserSummary;
+  is_archived: boolean;
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -208,6 +212,8 @@ export interface WorkspaceEvent {
   completed_tasks: number;
   readiness_percent: number;
   created_by: TaskUserSummary;
+  is_archived: boolean;
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -251,6 +257,7 @@ export interface EventQueryParams {
   time_filter?: EventTimeFilter;
   from_date?: string;
   to_date?: string;
+  archived?: boolean;
   page?: number;
   page_size?: number;
 }
@@ -442,4 +449,24 @@ export interface SearchResultItem {
 export interface GlobalSearchResponse {
   query: string;
   results: SearchResultItem[];
+}
+
+export interface AuditLog {
+  id: string;
+  workspace_id: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  details: string | null;
+  actor: TaskUserSummary | null;
+  created_at: string;
+}
+
+export interface AuditLogListResponse {
+  items: AuditLog[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
 }

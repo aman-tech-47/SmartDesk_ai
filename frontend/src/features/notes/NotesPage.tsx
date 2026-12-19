@@ -6,7 +6,6 @@ import { usePermissionErrorHandler, usePermissions } from "../../app/permissions
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
-import { ReadOnlyNotice } from "../../components/ui/PermissionNotice";
 import { eventApi } from "../../services/eventApi";
 import { noteApi } from "../../services/noteApi";
 import { projectApi } from "../../services/projectApi";
@@ -23,10 +22,10 @@ const PAGE_SIZE = 9;
 export function NotesPage() {
   const { activeWorkspace } = useWorkspace();
   const {
-    canCreateResources,
-    canEditResources,
-    canDeleteResources,
-    canWriteResources,
+    role,
+    canCreateNotes,
+    canEditNote,
+    canDeleteNote,
   } = usePermissions();
   const permissionError = usePermissionErrorHandler();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -49,7 +48,7 @@ export function NotesPage() {
 
   useEffect(() => {
     if (searchParams.get("new") === "1") {
-      if (canCreateResources) {
+      if (canCreateNotes) {
         setEditingNote(null);
         setModalOpen(true);
       }
@@ -57,7 +56,7 @@ export function NotesPage() {
       next.delete("new");
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams, canCreateResources]);
+  }, [searchParams, setSearchParams, canCreateNotes]);
 
   const loadLinks = useCallback(async () => {
     if (!activeWorkspace) return;
@@ -103,7 +102,7 @@ export function NotesPage() {
   }, [loadNotes]);
 
   const handleDelete = async (note: Note) => {
-    if (!canDeleteResources) return;
+    if (!canDeleteNote(note)) return;
     if (!window.confirm(`Delete note "${note.title}"? This cannot be undone.`)) {
       return;
     }
@@ -124,6 +123,27 @@ export function NotesPage() {
   const hasFilters = Boolean(search.trim() || projectFilter || eventFilter);
   const notes = data?.items ?? [];
 
+  if (role === "viewer") {
+    return (
+      <div>
+        <div className="page-header">
+          <div>
+            <h1 className="page-title">Notes</h1>
+            <p className="page-description">
+              Capture workspace, project, and event notes.
+            </p>
+          </div>
+        </div>
+        <div className="card" style={{ maxWidth: 540 }}>
+          <h2 className="section-heading">Notes are not available</h2>
+          <p className="page-description">
+            Viewers cannot view or manage notes in this workspace.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div>
       <div className="page-header">
@@ -140,7 +160,7 @@ export function NotesPage() {
               {data.total} note{data.total === 1 ? "" : "s"}
             </span>
           )}
-          {canCreateResources && (
+          {canCreateNotes && (
             <button
               type="button"
               className="btn btn-primary"
@@ -172,7 +192,6 @@ export function NotesPage() {
       {error && (
         <ErrorAlert message={error} onRetry={() => void loadNotes()} />
       )}
-      {!canWriteResources && activeWorkspace && <ReadOnlyNotice />}
 
       <div className="card filters-card">
         <div className="filters-grid">
@@ -273,7 +292,7 @@ export function NotesPage() {
             title="No notes yet"
             description="Create a note to capture meeting decisions, ideas, or project documentation."
             action={
-              canCreateResources ? (
+              canCreateNotes ? (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -347,7 +366,7 @@ export function NotesPage() {
                       Open
                     </Link>
                     <div style={{ display: "flex", gap: 4 }}>
-                      {canEditResources && (
+                      {canEditNote(note) && (
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm row-action-btn"
@@ -362,7 +381,7 @@ export function NotesPage() {
                           <Pencil size={15} />
                         </button>
                       )}
-                      {canDeleteResources && (
+                      {canDeleteNote(note) && (
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm text-danger row-action-btn"

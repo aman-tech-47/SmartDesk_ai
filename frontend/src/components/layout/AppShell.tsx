@@ -7,6 +7,7 @@ import {
   ChevronDown,
   FileText,
   FolderKanban,
+  History,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -19,6 +20,7 @@ import {
   User as UserIcon,
   Users,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -43,7 +45,14 @@ import { LoadingState } from "../ui/LoadingState";
 import { Modal } from "../ui/Modal";
 import { ThemeToggle } from "../ui/ThemeToggle";
 
-const NAV_GROUPS = [
+interface NavItem {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  requires?: "notes" | "audit";
+}
+
+const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: "Overview",
     items: [
@@ -62,9 +71,20 @@ const NAV_GROUPS = [
   {
     label: "Workspace",
     items: [
-      { to: "/app/notes", label: "Notes", icon: FileText },
+      {
+        to: "/app/notes",
+        label: "Notes",
+        icon: FileText,
+        requires: "notes",
+      },
       { to: "/app/team", label: "Team", icon: Users },
       { to: "/app/reports", label: "Reports", icon: BarChart3 },
+      {
+        to: "/app/audit",
+        label: "Activity",
+        icon: History,
+        requires: "audit",
+      },
     ],
   },
   {
@@ -117,7 +137,16 @@ export function AppShell() {
     createWorkspace,
     reloadWorkspaces,
   } = useWorkspace();
-  const { canCreateResources } = usePermissions();
+  const {
+    canCreateTasks,
+    canCreateProjects,
+    canCreateEvents,
+    canCreateNotes,
+    canViewNotes,
+    canViewAudit,
+  } = usePermissions();
+  const canCreateResources =
+    canCreateTasks || canCreateProjects || canCreateEvents || canCreateNotes;
   const navigate = useNavigate();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -146,6 +175,12 @@ export function AppShell() {
     AppNotification[]
   >([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationToast, setNotificationToast] =
+    useState<AppNotification | null>(null);
+  const knownNotificationIdsRef = useRef<Set<string>>(new Set());
+  const notificationsInitializedRef = useRef(false);
+  const notificationInFlightRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
 
   const topbarRef = useRef<HTMLElement>(null);
   const userId = user?.id ?? null;
@@ -157,20 +192,80 @@ export function AppShell() {
     }
   }, [mobileSearchOpen]);
 
-  const loadNotifications = useCallback(async () => {
-    if (!userId) return;
-    try {
-      const data = await notificationApi.list({ page_size: 5 });
-      setRecentNotifications(data.items);
-      setUnreadCount(data.unread_count);
-    } catch {
-      // Ignore transient notification fetch failures in shell.
-    }
+  useEffect(() => {
+    knownNotificationIdsRef.current = new Set();
+    notificationsInitializedRef.current = false;
   }, [userId]);
+
+  const loadNotifications = useCallback(
+    async (options?: { toastNew?: boolean }) => {
+      if (!userId || notificationInFlightRef.current) return;
+      notificationInFlightRef.current = true;
+      try {
+        const data = await notificationApi.list({ page_size: 10 });
+        const known = knownNotificationIdsRef.current;
+        const newItems = data.items.filter((item) => !known.has(item.id));
+        data.items.forEach((item) => known.add(item.id));
+        if (
+          options?.toastNew &&
+          notificationsInitializedRef.current &&
+          newItems.length > 0
+        ) {
+          const newest = newItems[0];
+          setNotificationToast(newest);
+          if (toastTimerRef.current !== null) {
+            window.clearTimeout(toastTimerRef.current);
+          }
+          toastTimerRef.current = window.setTimeout(() => {
+            setNotificationToast(null);
+          }, 6000);
+        }
+        notificationsInitializedRef.current = true;
+        setRecentNotifications(data.items.slice(0, 5));
+        setUnreadCount(data.unread_count);
+      } catch {
+        // Ignore transient notification fetch failures in shell.
+      } finally {
+        notificationInFlightRef.current = false;
+      }
+    },
+    [userId]
+  );
 
   useEffect(() => {
     void loadNotifications();
   }, [loadNotifications, activeWorkspace?.id]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const intervalId = window.setInterval(() => {
+      void loadNotifications({ toastNew: true });
+    }, 20000);
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState !== "hidden") {
+        void loadNotifications({ toastNew: true });
+      }
+    };
+    window.addEventListener("focus", handleFocusOrVisible);
+    document.addEventListener("visibilitychange", handleFocusOrVisible);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", handleFocusOrVisible);
+      document.removeEventListener("visibilitychange", handleFocusOrVisible);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, [userId, loadNotifications]);
+
+  const visibleNavGroups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => {
+      if (item.requires === "notes") return canViewNotes;
+      if (item.requires === "audit") return canViewAudit;
+      return true;
+    }),
+  }));
 
   useEffect(() => {
     const handleOutside = (event: MouseEvent) => {
@@ -474,7 +569,7 @@ export function AppShell() {
         </div>
 
         <nav className="sidebar-nav" aria-label="Workspace navigation">
-          {NAV_GROUPS.map((group) => (
+          {visibleNavGroups.map((group) => (
             <div className="nav-group" key={group.label}>
               <span className="nav-group-label">{group.label}</span>
               {group.items.map(({ to, label, icon: Icon }) => (
@@ -635,54 +730,62 @@ export function AppShell() {
               {createMenuOpen && (
                 <div className="dropdown-menu" role="menu">
                   <div className="dropdown-label">Create new</div>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      navigate("/app/tasks?new=1");
-                    }}
-                  >
-                    <span>New Task</span>
-                    <CheckSquare size={15} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      navigate("/app/projects?new=1");
-                    }}
-                  >
-                    <span>New Project</span>
-                    <FolderKanban size={15} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      navigate("/app/events?new=1");
-                    }}
-                  >
-                    <span>New Event</span>
-                    <Sparkles size={15} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      navigate("/app/notes?new=1");
-                    }}
-                  >
-                    <span>New Note</span>
-                    <FileText size={15} aria-hidden="true" />
-                  </button>
+                  {canCreateTasks && (
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setCreateMenuOpen(false);
+                        navigate("/app/tasks?new=1");
+                      }}
+                    >
+                      <span>New Task</span>
+                      <CheckSquare size={15} aria-hidden="true" />
+                    </button>
+                  )}
+                  {canCreateProjects && (
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setCreateMenuOpen(false);
+                        navigate("/app/projects?new=1");
+                      }}
+                    >
+                      <span>New Project</span>
+                      <FolderKanban size={15} aria-hidden="true" />
+                    </button>
+                  )}
+                  {canCreateEvents && (
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setCreateMenuOpen(false);
+                        navigate("/app/events?new=1");
+                      }}
+                    >
+                      <span>New Event</span>
+                      <Sparkles size={15} aria-hidden="true" />
+                    </button>
+                  )}
+                  {canCreateNotes && (
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setCreateMenuOpen(false);
+                        navigate("/app/notes?new=1");
+                      }}
+                    >
+                      <span>New Note</span>
+                      <FileText size={15} aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -901,6 +1004,55 @@ export function AppShell() {
           )}
         </main>
       </div>
+
+      {notificationToast && (
+        <div
+          className="card notification-toast"
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            right: 20,
+            bottom: 20,
+            zIndex: 1000,
+            maxWidth: 360,
+            padding: 14,
+            display: "flex",
+            gap: 10,
+            alignItems: "flex-start",
+          }}
+        >
+          <button
+            type="button"
+            className="text-link"
+            style={{
+              flex: 1,
+              textAlign: "left",
+              background: "none",
+              border: 0,
+              padding: 0,
+            }}
+            onClick={() => {
+              const item = notificationToast;
+              setNotificationToast(null);
+              void handleOpenNotification(item);
+            }}
+          >
+            <strong style={{ display: "block" }}>
+              {notificationToast.title}
+            </strong>
+            <span className="text-muted-sm">{notificationToast.message}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            aria-label="Dismiss notification"
+            onClick={() => setNotificationToast(null)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       <Modal
         title="Create New Workspace"

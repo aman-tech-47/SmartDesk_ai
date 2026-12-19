@@ -345,7 +345,7 @@ def test_m1_concurrent_task_completion_creates_one_notification(
         task = Task(
             workspace_id=workspace_id,
             title="Concurrent completion",
-            status=TaskStatus.TODO,
+            status=TaskStatus.IN_PROGRESS,
             priority=TaskPriority.MEDIUM,
             assignee_id=assignee_id,
             created_by_id=owner_id,

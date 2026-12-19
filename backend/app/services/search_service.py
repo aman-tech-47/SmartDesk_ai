@@ -7,6 +7,7 @@ from app.models.event import Event
 from app.models.note import Note
 from app.models.project import Project
 from app.models.task import Task
+from app.models.workspace import WorkspaceRole
 from app.schemas.search import GlobalSearchResponse, SearchResultItem
 
 
@@ -15,6 +16,7 @@ def search_workspace(
     workspace_id: UUID,
     query: str,
     *,
+    role: WorkspaceRole,
     limit: int = 5,
 ) -> GlobalSearchResponse:
     """Search tasks, projects, events, and notes within a workspace."""
@@ -26,6 +28,7 @@ def search_workspace(
         select(Task)
         .where(
             Task.workspace_id == workspace_id,
+            Task.archived_at.is_(None),
             or_(Task.title.ilike(pattern), Task.description.ilike(pattern)),
         )
         .order_by(Task.updated_at.desc())
@@ -45,6 +48,7 @@ def search_workspace(
         select(Project)
         .where(
             Project.workspace_id == workspace_id,
+            Project.archived_at.is_(None),
             or_(Project.name.ilike(pattern), Project.description.ilike(pattern)),
         )
         .order_by(Project.updated_at.desc())
@@ -64,6 +68,7 @@ def search_workspace(
         select(Event)
         .where(
             Event.workspace_id == workspace_id,
+            Event.archived_at.is_(None),
             or_(
                 Event.title.ilike(pattern),
                 Event.description.ilike(pattern),
@@ -83,23 +88,24 @@ def search_workspace(
             )
         )
 
-    notes = db.scalars(
-        select(Note)
-        .where(
-            Note.workspace_id == workspace_id,
-            or_(Note.title.ilike(pattern), Note.content.ilike(pattern)),
-        )
-        .order_by(Note.updated_at.desc())
-        .limit(limit)
-    ).all()
-    for note in notes:
-        results.append(
-            SearchResultItem(
-                entity_type="note",
-                id=note.id,
-                title=note.title,
-                subtitle="Note",
+    if role != WorkspaceRole.VIEWER:
+        notes = db.scalars(
+            select(Note)
+            .where(
+                Note.workspace_id == workspace_id,
+                or_(Note.title.ilike(pattern), Note.content.ilike(pattern)),
             )
-        )
+            .order_by(Note.updated_at.desc())
+            .limit(limit)
+        ).all()
+        for note in notes:
+            results.append(
+                SearchResultItem(
+                    entity_type="note",
+                    id=note.id,
+                    title=note.title,
+                    subtitle="Note",
+                )
+            )
 
     return GlobalSearchResponse(query=cleaned, results=results)

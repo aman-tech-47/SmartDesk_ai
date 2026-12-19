@@ -17,8 +17,8 @@ def global_search(
     workspace_id: UUID = Query(...),
     q: str = Query(..., min_length=1, max_length=120),
     limit: int = Query(default=5, ge=1, le=20),
-    _: WorkspaceMember = Depends(require_workspace_member),
+    membership: WorkspaceMember = Depends(require_workspace_member),
     db: Session = Depends(get_db),
 ) -> GlobalSearchResponse:
     """Search tasks, projects, events, and notes within an authorized workspace."""
-    return search_workspace(db, workspace_id, q, limit=limit)
+    return search_workspace(db, workspace_id, q, role=membership.role, limit=limit)

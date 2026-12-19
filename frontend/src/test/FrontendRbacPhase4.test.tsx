@@ -78,7 +78,8 @@ vi.mock("../services/projectApi", () => ({
     get: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
-    remove: vi.fn(),
+    archive: vi.fn(),
+    restore: vi.fn(),
   },
 }));
 
@@ -88,7 +89,8 @@ vi.mock("../services/eventApi", () => ({
     get: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
-    remove: vi.fn(),
+    archive: vi.fn(),
+    restore: vi.fn(),
   },
 }));
 
@@ -240,6 +242,8 @@ const SAMPLE_TASK: Task = {
     email: "owner@example.com",
   },
   is_overdue: false,
+  is_archived: false,
+  archived_at: null,
   created_at: "2026-12-10T00:00:00Z",
   updated_at: "2026-12-10T00:00:00Z",
 };
@@ -268,6 +272,8 @@ const SAMPLE_PROJECT: Project = {
     full_name: "Owner One",
     email: "owner@example.com",
   },
+  is_archived: false,
+  archived_at: null,
   created_at: "2026-12-01T00:00:00Z",
   updated_at: "2026-12-05T00:00:00Z",
 };
@@ -298,6 +304,8 @@ const SAMPLE_EVENT: WorkspaceEvent = {
     full_name: "Owner One",
     email: "owner@example.com",
   },
+  is_archived: false,
+  archived_at: null,
   created_at: "2026-12-02T00:00:00Z",
   updated_at: "2026-12-02T00:00:00Z",
 };
@@ -389,7 +397,12 @@ describe("Frontend RBAC Phase 4", () => {
     });
     vi.mocked(projectApi.create).mockResolvedValue(SAMPLE_PROJECT);
     vi.mocked(projectApi.update).mockResolvedValue(SAMPLE_PROJECT);
-    vi.mocked(projectApi.remove).mockResolvedValue(undefined);
+    vi.mocked(projectApi.archive).mockResolvedValue({
+      ...SAMPLE_PROJECT,
+      is_archived: true,
+      archived_at: "2026-12-12T00:00:00Z",
+    });
+    vi.mocked(projectApi.restore).mockResolvedValue(SAMPLE_PROJECT);
 
     vi.mocked(eventApi.list).mockResolvedValue({
       items: [SAMPLE_EVENT],
@@ -400,7 +413,12 @@ describe("Frontend RBAC Phase 4", () => {
     });
     vi.mocked(eventApi.create).mockResolvedValue(SAMPLE_EVENT);
     vi.mocked(eventApi.update).mockResolvedValue(SAMPLE_EVENT);
-    vi.mocked(eventApi.remove).mockResolvedValue(undefined);
+    vi.mocked(eventApi.archive).mockResolvedValue({
+      ...SAMPLE_EVENT,
+      is_archived: true,
+      archived_at: "2026-12-12T00:00:00Z",
+    });
+    vi.mocked(eventApi.restore).mockResolvedValue(SAMPLE_EVENT);
 
     vi.mocked(noteApi.list).mockResolvedValue({
       items: [SAMPLE_NOTE],
@@ -446,22 +464,73 @@ describe("Frontend RBAC Phase 4", () => {
       ["owner", "workspace.manage_members", true],
       ["owner", "workspace.transfer_ownership", true],
       ["owner", "workspace.delete", true],
-      ["owner", "resource.create", true],
+      ["owner", "task.create", true],
+      ["owner", "task.edit_details", true],
+      ["owner", "task.change_status", true],
+      ["owner", "task.reassign", true],
+      ["owner", "project.create", true],
+      ["owner", "project.edit", true],
+      ["owner", "project.manage_members", true],
+      ["owner", "project.archive", true],
+      ["owner", "event.create", true],
+      ["owner", "event.edit", true],
+      ["owner", "event.archive", true],
+      ["owner", "note.view", true],
+      ["owner", "note.create", true],
+      ["owner", "audit.view", true],
       ["admin", "workspace.manage_settings", true],
       ["admin", "workspace.invite_members", true],
       ["admin", "workspace.manage_roles", true],
       ["admin", "workspace.manage_members", true],
       ["admin", "workspace.transfer_ownership", false],
       ["admin", "workspace.delete", false],
-      ["admin", "resource.edit", true],
+      ["admin", "task.create", true],
+      ["admin", "task.edit_details", true],
+      ["admin", "project.create", false],
+      ["admin", "project.edit", false],
+      ["admin", "project.manage_members", true],
+      ["admin", "project.archive", false],
+      ["admin", "event.create", false],
+      ["admin", "event.edit", false],
+      ["admin", "event.manage_participants", true],
+      ["admin", "event.archive", false],
+      ["admin", "note.view", true],
+      ["admin", "audit.view", true],
       ["member", "workspace.view", true],
-      ["member", "resource.create", true],
-      ["member", "resource.edit", true],
-      ["member", "resource.delete", true],
+      ["member", "task.create", true],
+      ["member", "task.edit_details", true],
+      ["member", "task.change_status", true],
+      ["member", "task.reassign", true],
+      ["member", "project.create", false],
+      ["member", "project.edit", false],
+      ["member", "project.manage_members", false],
+      ["member", "project.archive", false],
+      ["member", "event.create", false],
+      ["member", "event.edit", false],
+      ["member", "event.manage_participants", false],
+      ["member", "event.archive", false],
+      ["member", "note.view", true],
+      ["member", "note.create", true],
+      ["member", "audit.view", true],
       ["member", "workspace.manage_settings", false],
       ["member", "workspace.invite_members", false],
       ["member", "workspace.manage_members", false],
       ["viewer", "workspace.view", true],
+      ["viewer", "task.view", true],
+      ["viewer", "project.view", true],
+      ["viewer", "event.view", true],
+      ["viewer", "audit.view", true],
+      ["viewer", "task.create", false],
+      ["viewer", "task.edit_details", false],
+      ["viewer", "task.change_status", false],
+      ["viewer", "task.reassign", false],
+      ["viewer", "project.create", false],
+      ["viewer", "project.edit", false],
+      ["viewer", "event.create", false],
+      ["viewer", "event.edit", false],
+      ["viewer", "event.archive", false],
+      ["viewer", "note.view", false],
+      ["viewer", "note.create", false],
       ["viewer", "resource.create", false],
       ["viewer", "resource.edit", false],
       ["viewer", "resource.delete", false],
@@ -665,11 +734,11 @@ describe("Frontend RBAC Phase 4", () => {
       screen.getByRole("button", { name: /Edit Ship RBAC UI/i })
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Delete Ship RBAC UI/i })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /Delete Ship RBAC UI/i })
+    ).not.toBeInTheDocument();
   });
 
-  it("Member can create, edit, and delete shared resources but cannot manage the workspace", async () => {
+  it("Member can create tasks and notes but cannot manage workspace, projects, or events", async () => {
     vi.mocked(authApi.getMe).mockResolvedValue(USERS["user-4"]);
     vi.mocked(workspaceApi.list).mockResolvedValue([makeWorkspace("member")]);
     vi.mocked(taskApi.update).mockResolvedValue(SAMPLE_TASK);
@@ -713,54 +782,44 @@ describe("Frontend RBAC Phase 4", () => {
       );
     });
 
-    await user.click(
-      screen.getByRole("button", { name: /Edit Ship RBAC UI/i })
-    );
-    const editDialog = await screen.findByRole("dialog", {
-      name: "Edit Task",
-    });
-    await user.click(
-      within(editDialog).getByRole("button", { name: /Update Task/i })
-    );
-    await waitFor(() => {
-      expect(taskApi.update).toHaveBeenCalledWith(
-        "task-1",
-        expect.objectContaining({ title: "Ship RBAC UI" })
-      );
-    });
-
-    await user.click(
-      screen.getByRole("button", { name: /Delete Ship RBAC UI/i })
-    );
-    await waitFor(() => {
-      expect(taskApi.remove).toHaveBeenCalledWith("task-1");
-    });
+    expect(
+      screen.queryByRole("button", { name: /Edit Ship RBAC UI/i })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Delete Ship RBAC UI/i })
+    ).not.toBeInTheDocument();
     tasksView.unmount();
 
     const projectsView = renderPath("/app/projects");
     expect(await screen.findByText("Website Launch")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /New Project/i })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /New Project/i })
+    ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Edit Website Launch/i })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /Edit Website Launch/i })
+    ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Delete Website Launch/i })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /Delete Website Launch/i })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Archive Website Launch/i })
+    ).not.toBeInTheDocument();
     projectsView.unmount();
 
     const eventsView = renderPath("/app/events");
     expect(await screen.findByText("Launch Kickoff")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /New Event/i })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /New Event/i })
+    ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Edit Launch Kickoff/i })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /Edit Launch Kickoff/i })
+    ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Delete Launch Kickoff/i })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /Delete Launch Kickoff/i })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Archive Launch Kickoff/i })
+    ).not.toBeInTheDocument();
     eventsView.unmount();
 
     renderPath("/app/notes");
@@ -769,11 +828,11 @@ describe("Frontend RBAC Phase 4", () => {
       screen.getByRole("button", { name: /New Note/i })
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Edit Sprint Notes/i })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /Edit Sprint Notes/i })
+    ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Delete Sprint Notes/i })
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /Delete Sprint Notes/i })
+    ).not.toBeInTheDocument();
   });
 
   it("Viewer gets read-only resource screens and direct create URLs are blocked", async () => {
@@ -844,17 +903,16 @@ describe("Frontend RBAC Phase 4", () => {
     ).not.toBeInTheDocument();
     eventsView.unmount();
 
-    renderPath("/app/notes");
-    expect(await screen.findByText("Sprint Notes")).toBeInTheDocument();
+    const notesView = renderPath("/app/notes");
+    expect(
+      await screen.findByText(/Notes are not available/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Sprint Notes")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /New Note/i })
     ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /Edit Sprint Notes/i })
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /Delete Sprint Notes/i })
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Notes", { selector: ".nav-item" })).not.toBeInTheDocument();
+    notesView.unmount();
   });
 
   it("Viewer cannot access invitation, member management, or workspace settings controls", async () => {

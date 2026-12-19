@@ -17,6 +17,7 @@ from app.schemas.note import (
     NoteUpdateRequest,
 )
 from app.schemas.task import TaskEventSummary, TaskProjectSummary
+from app.services.audit_service import record_audit
 from app.services.authorization import ensure_workspace_capability
 from app.services.task_service import (
     ensure_utc,
@@ -84,6 +85,7 @@ def _load_note_for_user_or_404(
 def list_notes(
     db: Session,
     workspace_id: UUID,
+    current_user: User,
     *,
     search: str | None = None,
     project_id: UUID | None = None,
@@ -92,6 +94,9 @@ def list_notes(
     page_size: int = 20,
 ) -> NoteListResponse:
     """List paginated notes in a workspace with search and link filters."""
+    ensure_workspace_capability(
+        db, workspace_id, current_user.id, Capability.NOTE_VIEW
+    )
     conditions = [Note.workspace_id == workspace_id]
     if search and search.strip():
         pattern = f"%{search.strip()}%"
@@ -129,7 +134,7 @@ def create_note(
 ) -> NoteResponse:
     """Create a note inside an authorized workspace."""
     ensure_workspace_capability(
-        db, payload.workspace_id, current_user.id, Capability.RESOURCE_CREATE
+        db, payload.workspace_id, current_user.id, Capability.NOTE_CREATE
     )
     validate_project_and_event(
         db, payload.workspace_id, payload.project_id, payload.event_id
@@ -144,6 +149,16 @@ def create_note(
         created_by_id=current_user.id,
     )
     db.add(note)
+    db.flush()
+    record_audit(
+        db,
+        workspace_id=payload.workspace_id,
+        actor_id=current_user.id,
+        action="note.created",
+        entity_type="note",
+        entity_id=str(note.id),
+        summary=f'Created note "{note.title}"',
+    )
     db.commit()
 
     loaded = _load_note_for_user_or_404(db, note.id, current_user)
@@ -151,21 +166,34 @@ def create_note(
 
 
 def get_note(db: Session, note_id: UUID, current_user: User) -> NoteResponse:
-    """Fetch a single note after verifying workspace membership."""
+    """Fetch a single note after verifying workspace membership and access."""
     note = _load_note_for_user_or_404(db, note_id, current_user)
+    ensure_workspace_capability(
+        db, note.workspace_id, current_user.id, Capability.NOTE_VIEW
+    )
     return serialize_note(note)
+
+
+def _ensure_note_creator(note: Note, current_user: User) -> None:
+    if note.created_by_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the note creator can modify this note.",
+        )
 
 
 def update_note(
     db: Session, note_id: UUID, current_user: User, payload: NoteUpdateRequest
 ) -> NoteResponse:
-    """Partially update a note's title, content, or project/event links."""
+    """Partially update a note; only its creator may edit it."""
     note = _load_note_for_user_or_404(db, note_id, current_user)
     ensure_workspace_capability(
-        db, note.workspace_id, current_user.id, Capability.RESOURCE_EDIT
+        db, note.workspace_id, current_user.id, Capability.NOTE_VIEW
     )
+    _ensure_note_creator(note, current_user)
 
     fields = payload.model_fields_set
+    changed: list[str] = []
 
     if "title" in fields:
         if payload.title is None:
@@ -173,18 +201,39 @@ def update_note(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Note title cannot be empty.",
             )
+        if payload.title != note.title:
+            changed.append("title")
         note.title = payload.title
 
     if "content" in fields:
-        note.content = payload.content or ""
+        new_content = payload.content or ""
+        if new_content != note.content:
+            changed.append("content")
+        note.content = new_content
 
     if "project_id" in fields:
-        validate_project_and_event(db, note.workspace_id, payload.project_id, None)
+        if payload.project_id != note.project_id:
+            validate_project_and_event(db, note.workspace_id, payload.project_id, None)
+            changed.append("project")
         note.project_id = payload.project_id
 
     if "event_id" in fields:
-        validate_project_and_event(db, note.workspace_id, None, payload.event_id)
+        if payload.event_id != note.event_id:
+            validate_project_and_event(db, note.workspace_id, None, payload.event_id)
+            changed.append("event")
         note.event_id = payload.event_id
+
+    if changed:
+        record_audit(
+            db,
+            workspace_id=note.workspace_id,
+            actor_id=current_user.id,
+            action="note.updated",
+            entity_type="note",
+            entity_id=str(note.id),
+            summary=f'Updated note "{note.title}"',
+            details=", ".join(changed),
+        )
 
     db.add(note)
     db.commit()
@@ -194,10 +243,20 @@ def update_note(
 
 
 def delete_note(db: Session, note_id: UUID, current_user: User) -> None:
-    """Delete a note after verifying workspace membership and permission."""
+    """Delete a note; only its creator may delete it."""
     note = _load_note_for_user_or_404(db, note_id, current_user)
     ensure_workspace_capability(
-        db, note.workspace_id, current_user.id, Capability.RESOURCE_DELETE
+        db, note.workspace_id, current_user.id, Capability.NOTE_VIEW
+    )
+    _ensure_note_creator(note, current_user)
+    record_audit(
+        db,
+        workspace_id=note.workspace_id,
+        actor_id=current_user.id,
+        action="note.deleted",
+        entity_type="note",
+        entity_id=str(note.id),
+        summary=f'Deleted note "{note.title}"',
     )
     db.delete(note)
     db.commit()

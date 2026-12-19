@@ -16,10 +16,12 @@ from app.schemas.project import (
     ProjectUpdateRequest,
 )
 from app.services.project_service import (
+    archive_project,
     create_project,
     delete_project,
     get_project_detail,
     list_projects,
+    restore_project,
     update_project,
 )
 
@@ -33,6 +35,7 @@ def get_projects(
     project_status: ProjectStatus | None = Query(default=None, alias="status"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
     _: WorkspaceMember = Depends(require_workspace_member),
     db: Session = Depends(get_db),
 ) -> ProjectListResponse:
@@ -40,6 +43,7 @@ def get_projects(
     return list_projects(
         db,
         workspace_id,
+        current_user,
         search=search,
         status_filter=project_status,
         page=page,
@@ -78,12 +82,32 @@ def patch_project(
     return update_project(db, project_id, current_user, payload)
 
 
+@router.post("/{project_id}/archive", response_model=ProjectResponse)
+def post_archive_project(
+    project_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ProjectResponse:
+    """Archive a project and its linked tasks (owner only)."""
+    return archive_project(db, project_id, current_user)
+
+
+@router.post("/{project_id}/restore", response_model=ProjectResponse)
+def post_restore_project(
+    project_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ProjectResponse:
+    """Restore an archived project and eligible tasks (owner only)."""
+    return restore_project(db, project_id, current_user)
+
+
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove_project(
     project_id: UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
-    """Delete a project while retaining and unlinking its tasks."""
+    """Projects cannot be deleted."""
     delete_project(db, project_id, current_user)
     return None

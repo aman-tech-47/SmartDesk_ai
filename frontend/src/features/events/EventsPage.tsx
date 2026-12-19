@@ -1,10 +1,12 @@
 import {
+  Archive,
   MapPin,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
-  Trash2,
+  Users,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -31,10 +33,12 @@ const PAGE_SIZE = 9;
 export function EventsPage() {
   const { activeWorkspace } = useWorkspace();
   const {
-    canCreateResources,
-    canEditResources,
-    canDeleteResources,
-    canWriteResources,
+    role,
+    isOwner,
+    canCreateEvents,
+    canEditEventDetails,
+    canManageEventParticipants,
+    canArchiveEvents,
   } = usePermissions();
   const permissionError = usePermissionErrorHandler();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -43,6 +47,7 @@ export function EventsPage() {
   const [timeFilter, setTimeFilter] = useState<EventTimeFilter>("all");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
   const [page, setPage] = useState(1);
 
   const [data, setData] = useState<EventListResponse | null>(null);
@@ -52,20 +57,26 @@ export function EventsPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<"full" | "manage">("full");
   const [editingEvent, setEditingEvent] = useState<WorkspaceEvent | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     if (searchParams.get("new") === "1") {
-      if (canCreateResources) {
+      if (canCreateEvents) {
         setEditingEvent(null);
+        setModalMode("full");
         setModalOpen(true);
       }
       const next = new URLSearchParams(searchParams);
       next.delete("new");
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams, canCreateResources]);
+  }, [searchParams, setSearchParams, canCreateEvents]);
+
+  useEffect(() => {
+    if (!isOwner && showArchived) setShowArchived(false);
+  }, [isOwner, showArchived]);
 
   const loadMembers = useCallback(async () => {
     if (!activeWorkspace) return;
@@ -87,6 +98,7 @@ export function EventsPage() {
         time_filter: timeFilter,
         from_date: fromDate ? new Date(`${fromDate}T00:00:00`).toISOString() : undefined,
         to_date: toDate ? new Date(`${toDate}T23:59:59`).toISOString() : undefined,
+        archived: isOwner && showArchived,
         page,
         page_size: PAGE_SIZE,
       });
@@ -96,7 +108,7 @@ export function EventsPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeWorkspace, search, timeFilter, fromDate, toDate, page]);
+  }, [activeWorkspace, search, timeFilter, fromDate, toDate, isOwner, showArchived, page]);
 
   useEffect(() => {
     setPage(1);
@@ -110,31 +122,47 @@ export function EventsPage() {
     void loadEvents();
   }, [loadEvents]);
 
-  const handleDelete = async (ev: WorkspaceEvent) => {
-    if (!canDeleteResources) return;
-    const linkedNote =
-      ev.total_tasks > 0
-        ? ` Its ${ev.total_tasks} linked preparation task(s) will be kept in My Tasks and unlinked.`
-        : "";
-    if (!window.confirm(`Delete event "${ev.title}"?${linkedNote}`)) {
+  const handleArchive = async (ev: WorkspaceEvent) => {
+    if (!canArchiveEvents) return;
+    if (
+      !window.confirm(
+        `Archive event "${ev.title}"? Its preparation tasks will be archived and only the owner can see or restore them.`
+      )
+    ) {
       return;
     }
     setBusyId(ev.id);
     setError(null);
     setFeedback(null);
     try {
-      await eventApi.remove(ev.id);
-      setFeedback(`Deleted event "${ev.title}".`);
+      await eventApi.archive(ev.id);
+      setFeedback(`Archived event "${ev.title}".`);
       await loadEvents();
     } catch (err) {
-      setError(permissionError(err, "Could not delete event."));
+      setError(permissionError(err, "Could not archive event."));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRestore = async (ev: WorkspaceEvent) => {
+    if (!canArchiveEvents) return;
+    setBusyId(ev.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      await eventApi.restore(ev.id);
+      setFeedback(`Restored event "${ev.title}".`);
+      await loadEvents();
+    } catch (err) {
+      setError(permissionError(err, "Could not restore event."));
     } finally {
       setBusyId(null);
     }
   };
 
   const hasFilters = Boolean(
-    search.trim() || timeFilter !== "all" || fromDate || toDate
+    search.trim() || timeFilter !== "all" || fromDate || toDate || showArchived
   );
 
   const clearFilters = () => {
@@ -142,6 +170,7 @@ export function EventsPage() {
     setTimeFilter("all");
     setFromDate("");
     setToDate("");
+    setShowArchived(false);
     setPage(1);
   };
 
@@ -163,12 +192,13 @@ export function EventsPage() {
               {data.total} event{data.total === 1 ? "" : "s"}
             </span>
           )}
-          {canCreateResources && (
+          {canCreateEvents && (
             <button
               type="button"
               className="btn btn-primary"
               onClick={() => {
                 setEditingEvent(null);
+                setModalMode("full");
                 setModalOpen(true);
               }}
             >
@@ -195,7 +225,7 @@ export function EventsPage() {
       {error && (
         <ErrorAlert message={error} onRetry={() => void loadEvents()} />
       )}
-      {!canWriteResources && activeWorkspace && <ReadOnlyNotice />}
+      {role === "viewer" && activeWorkspace && <ReadOnlyNotice />}
 
       <div className="card filters-card">
         <div className="filters-grid">
@@ -250,6 +280,19 @@ export function EventsPage() {
                 setPage(1);
               }}
             />
+            {isOwner && (
+              <label className="checkbox-item">
+                <input
+                  type="checkbox"
+                  checked={showArchived}
+                  onChange={(e) => {
+                    setShowArchived(e.target.checked);
+                    setPage(1);
+                  }}
+                />
+                <span>Show archived</span>
+              </label>
+            )}
           </div>
 
           {hasFilters && (
@@ -288,12 +331,13 @@ export function EventsPage() {
             title="No events scheduled"
             description="Create an event to coordinate dates, meeting links, participants, and preparation checklists."
             action={
-              canCreateResources ? (
+              canCreateEvents ? (
                 <button
                   type="button"
                   className="btn btn-primary"
                   onClick={() => {
                     setEditingEvent(null);
+                    setModalMode("full");
                     setModalOpen(true);
                   }}
                 >
@@ -322,15 +366,19 @@ export function EventsPage() {
                         {ev.title}
                       </Link>
                     </div>
-                    <span
-                      className={`badge ${
-                        ev.is_past
-                          ? "badge-status-todo"
-                          : "badge-status-in_progress"
-                      }`}
-                    >
-                      {ev.is_past ? "Past" : "Upcoming"}
-                    </span>
+                    {ev.is_archived ? (
+                      <span className="badge badge-status-todo">Archived</span>
+                    ) : (
+                      <span
+                        className={`badge ${
+                          ev.is_past
+                            ? "badge-status-todo"
+                            : "badge-status-in_progress"
+                        }`}
+                      >
+                        {ev.is_past ? "Past" : "Upcoming"}
+                      </span>
+                    )}
                   </div>
 
                   <div className="text-muted-sm">
@@ -376,7 +424,7 @@ export function EventsPage() {
                       Open
                     </Link>
                     <div style={{ display: "flex", gap: 4 }}>
-                      {canEditResources && (
+                      {canEditEventDetails && !ev.is_archived && (
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm row-action-btn"
@@ -384,6 +432,7 @@ export function EventsPage() {
                           title="Edit event"
                           onClick={() => {
                             setEditingEvent(ev);
+                            setModalMode("full");
                             setModalOpen(true);
                           }}
                           disabled={isBusy}
@@ -391,16 +440,46 @@ export function EventsPage() {
                           <Pencil size={15} />
                         </button>
                       )}
-                      {canDeleteResources && (
+                      {canManageEventParticipants &&
+                        !canEditEventDetails &&
+                        !ev.is_archived && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm row-action-btn"
+                            aria-label={`Manage participants for ${ev.title}`}
+                            title="Manage participants"
+                            onClick={() => {
+                              setEditingEvent(ev);
+                              setModalMode("manage");
+                              setModalOpen(true);
+                            }}
+                            disabled={isBusy}
+                          >
+                            <Users size={15} />
+                          </button>
+                        )}
+                      {canArchiveEvents && !ev.is_archived && (
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm text-danger row-action-btn"
-                          aria-label={`Delete ${ev.title}`}
-                          title="Delete event"
-                          onClick={() => void handleDelete(ev)}
+                          className="btn btn-ghost btn-sm row-action-btn"
+                          aria-label={`Archive ${ev.title}`}
+                          title="Archive event"
+                          onClick={() => void handleArchive(ev)}
                           disabled={isBusy}
                         >
-                          <Trash2 size={15} />
+                          <Archive size={15} />
+                        </button>
+                      )}
+                      {canArchiveEvents && ev.is_archived && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm row-action-btn"
+                          aria-label={`Restore ${ev.title}`}
+                          title="Restore event"
+                          onClick={() => void handleRestore(ev)}
+                          disabled={isBusy}
+                        >
+                          <RotateCcw size={15} />
                         </button>
                       )}
                     </div>
@@ -447,9 +526,11 @@ export function EventsPage() {
           workspaceId={activeWorkspace.id}
           event={editingEvent}
           members={members}
+          mode={modalMode}
           onClose={() => {
             setModalOpen(false);
             setEditingEvent(null);
+            setModalMode("full");
           }}
           onSaved={(saved, mode) => {
             setFeedback(

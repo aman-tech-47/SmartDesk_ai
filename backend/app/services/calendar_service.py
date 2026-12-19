@@ -35,6 +35,7 @@ def get_calendar_items(
         .options(selectinload(Task.project), selectinload(Task.event))
         .where(
             Task.workspace_id == workspace_id,
+            Task.archived_at.is_(None),
             Task.due_date.is_not(None),
             Task.due_date >= from_utc,
             Task.due_date <= to_utc,
@@ -46,6 +47,7 @@ def get_calendar_items(
         select(Event)
         .where(
             Event.workspace_id == workspace_id,
+            Event.archived_at.is_(None),
             Event.starts_at <= to_utc,
             Event.ends_at >= from_utc,
         )

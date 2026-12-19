@@ -49,9 +49,15 @@ export const projectApi = {
     });
   },
 
-  remove(projectId: string): Promise<void> {
-    return apiRequest<void>(`/projects/${projectId}`, {
-      method: "DELETE",
+  archive(projectId: string): Promise<Project> {
+    return apiRequest<Project>(`/projects/${projectId}/archive`, {
+      method: "POST",
+    });
+  },
+
+  restore(projectId: string): Promise<Project> {
+    return apiRequest<Project>(`/projects/${projectId}/restore`, {
+      method: "POST",
     });
   },
 };

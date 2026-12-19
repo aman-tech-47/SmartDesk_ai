@@ -1,8 +1,12 @@
-import { Archive, ArrowLeft, Pencil, Plus, Trash2 } from "lucide-react";
+import { Archive, ArrowLeft, Pencil, Plus, RotateCcw, Users } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { useWorkspace } from "../../app/WorkspaceContext";
-import { usePermissionErrorHandler, usePermissions } from "../../app/permissions";
+import {
+  allowedTaskStatusOptions,
+  usePermissionErrorHandler,
+  usePermissions,
+} from "../../app/permissions";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
@@ -14,6 +18,7 @@ import { taskApi } from "../../services/taskApi";
 import { workspaceApi } from "../../services/workspaceApi";
 import type {
   ProjectDetail,
+  Task,
   TaskStatus,
   WorkspaceMember,
 } from "../../types/api";
@@ -28,13 +33,14 @@ import { ProjectFormModal } from "./ProjectFormModal";
 
 export function ProjectDetailsPage() {
   const { projectId } = useParams<{ projectId: string }>();
-  const navigate = useNavigate();
   const { activeWorkspace } = useWorkspace();
   const {
-    canCreateResources,
-    canEditResources,
-    canDeleteResources,
-    canWriteResources,
+    role,
+    canCreateTasks,
+    canEditProjectDetails,
+    canManageProjectMembers,
+    canArchiveProjects,
+    canChangeTaskStatus,
   } = usePermissions();
   const permissionError = usePermissionErrorHandler();
 
@@ -47,6 +53,7 @@ export function ProjectDetailsPage() {
   const [saving, setSaving] = useState(false);
 
   const [editProjectOpen, setEditProjectOpen] = useState(false);
+  const [manageProjectOpen, setManageProjectOpen] = useState(false);
   const [addTaskOpen, setAddTaskOpen] = useState(false);
 
   const loadProject = useCallback(async () => {
@@ -90,13 +97,13 @@ export function ProjectDetailsPage() {
     };
   }, [project?.workspace_id, activeWorkspace?.id]);
 
-  const handleTaskStatusChange = async (taskId: string, status: TaskStatus) => {
-    if (!canEditResources) return;
+  const handleTaskStatusChange = async (task: Task, status: TaskStatus) => {
+    if (!canChangeTaskStatus(task)) return;
     setSaving(true);
     setError(null);
     setFeedback(null);
     try {
-      await taskApi.update(taskId, { status });
+      await taskApi.update(task.id, { status });
       setFeedback("Task status updated.");
       await loadProject();
     } catch (err) {
@@ -107,12 +114,19 @@ export function ProjectDetailsPage() {
   };
 
   const handleArchive = async () => {
-    if (!project || !canEditResources) return;
+    if (!project || !canArchiveProjects) return;
+    if (
+      !window.confirm(
+        `Archive project "${project.name}"? Its tasks will be archived and only the owner can see or restore them.`
+      )
+    ) {
+      return;
+    }
     setSaving(true);
     setError(null);
     setFeedback(null);
     try {
-      await projectApi.update(project.id, { status: "archived" });
+      await projectApi.archive(project.id);
       setFeedback("Project archived.");
       await loadProject();
     } catch (err) {
@@ -122,21 +136,18 @@ export function ProjectDetailsPage() {
     }
   };
 
-  const handleDelete = async () => {
-    if (!project || !canDeleteResources) return;
-    const linkedNote =
-      project.total_tasks > 0
-        ? ` Its ${project.total_tasks} linked task(s) will be kept in My Tasks and unlinked.`
-        : "";
-    if (!window.confirm(`Delete project "${project.name}"?${linkedNote}`)) {
-      return;
-    }
+  const handleRestore = async () => {
+    if (!project || !canArchiveProjects) return;
     setSaving(true);
+    setError(null);
+    setFeedback(null);
     try {
-      await projectApi.remove(project.id);
-      navigate("/app/projects", { replace: true });
+      await projectApi.restore(project.id);
+      setFeedback("Project restored.");
+      await loadProject();
     } catch (err) {
-      setError(permissionError(err, "Could not delete project."));
+      setError(permissionError(err, "Could not restore project."));
+    } finally {
       setSaving(false);
     }
   };
@@ -185,7 +196,11 @@ export function ProjectDetailsPage() {
         <div>
           <h1 className="page-title">{project.name}</h1>
           <div className="badge-row">
-            <ProjectStatusBadge status={project.status} />
+            {project.is_archived ? (
+              <span className="badge badge-status-todo">Archived</span>
+            ) : (
+              <ProjectStatusBadge status={project.status} />
+            )}
             <span className="text-muted-sm">
               {project.completed_tasks}/{project.total_tasks} tasks completed
             </span>
@@ -193,7 +208,7 @@ export function ProjectDetailsPage() {
         </div>
 
         <div className="page-header-actions">
-          {canCreateResources && (
+          {canCreateTasks && !project.is_archived && (
             <button
               type="button"
               className="btn btn-primary"
@@ -204,39 +219,50 @@ export function ProjectDetailsPage() {
               <span>Add Task</span>
             </button>
           )}
-          {canEditResources && (
-            <>
+          {canEditProjectDetails && !project.is_archived && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setEditProjectOpen(true)}
+              disabled={saving}
+            >
+              <Pencil size={15} aria-hidden="true" />
+              <span>Edit Project</span>
+            </button>
+          )}
+          {canManageProjectMembers &&
+            !canEditProjectDetails &&
+            !project.is_archived && (
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => setEditProjectOpen(true)}
+                onClick={() => setManageProjectOpen(true)}
                 disabled={saving}
               >
-                <Pencil size={15} aria-hidden="true" />
-                <span>Edit Project</span>
+                <Users size={15} aria-hidden="true" />
+                <span>Manage Project</span>
               </button>
-              {project.status !== "archived" && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void handleArchive()}
-                  disabled={saving}
-                >
-                  <Archive size={15} aria-hidden="true" />
-                  <span>Archive</span>
-                </button>
-              )}
-            </>
-          )}
-          {canDeleteResources && (
+            )}
+          {canArchiveProjects && !project.is_archived && (
             <button
               type="button"
-              className="btn btn-danger"
-              onClick={() => void handleDelete()}
+              className="btn btn-secondary"
+              onClick={() => void handleArchive()}
               disabled={saving}
             >
-              <Trash2 size={15} aria-hidden="true" />
-              <span>Delete Project</span>
+              <Archive size={15} aria-hidden="true" />
+              <span>Archive</span>
+            </button>
+          )}
+          {canArchiveProjects && project.is_archived && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void handleRestore()}
+              disabled={saving}
+            >
+              <RotateCcw size={15} aria-hidden="true" />
+              <span>Restore</span>
             </button>
           )}
         </div>
@@ -256,7 +282,7 @@ export function ProjectDetailsPage() {
       )}
 
       {error && <ErrorAlert message={error} />}
-      {!canWriteResources && activeWorkspace && <ReadOnlyNotice />}
+      {role === "viewer" && activeWorkspace && <ReadOnlyNotice />}
 
       <div className="task-detail-grid">
         <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
@@ -276,7 +302,7 @@ export function ProjectDetailsPage() {
               <h2 className="section-heading" style={{ margin: 0 }}>
                 Project Tasks
               </h2>
-              {canCreateResources && (
+              {canCreateTasks && !project.is_archived && (
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
@@ -292,7 +318,7 @@ export function ProjectDetailsPage() {
                 title="No linked tasks yet"
                 description="Add a task directly to this project to start tracking progress."
                 action={
-                  canCreateResources ? (
+                  canCreateTasks && !project.is_archived ? (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -344,7 +370,9 @@ export function ProjectDetailsPage() {
                               }}
                             >
                               <TaskPriorityBadge priority={task.priority} />
-                              {canEditResources ? (
+                              {canChangeTaskStatus(task) &&
+                              !project.is_archived &&
+                              !task.is_archived ? (
                                 <select
                                   className="form-input compact-select"
                                   aria-label={`Status for ${task.title}`}
@@ -352,12 +380,16 @@ export function ProjectDetailsPage() {
                                   disabled={saving}
                                   onChange={(e) =>
                                     void handleTaskStatusChange(
-                                      task.id,
+                                      task,
                                       e.target.value as TaskStatus
                                     )
                                   }
                                 >
-                                  {TASK_STATUS_OPTIONS.map((opt) => (
+                                  {TASK_STATUS_OPTIONS.filter((opt) =>
+                                    allowedTaskStatusOptions(task.status).includes(
+                                      opt.value
+                                    )
+                                  ).map((opt) => (
                                     <option key={opt.value} value={opt.value}>
                                       {opt.label}
                                     </option>
@@ -420,13 +452,14 @@ export function ProjectDetailsPage() {
         </div>
       </div>
 
-      {canEditResources && (
+      {canEditProjectDetails && !project.is_archived && (
         <ProjectFormModal
           isOpen={editProjectOpen}
-        workspaceId={project.workspace_id}
-        project={project}
-        members={members}
-        onClose={() => setEditProjectOpen(false)}
+          workspaceId={project.workspace_id}
+          project={project}
+          members={members}
+          mode="full"
+          onClose={() => setEditProjectOpen(false)}
           onSaved={() => {
             setFeedback("Project updated.");
             void loadProject();
@@ -434,7 +467,22 @@ export function ProjectDetailsPage() {
         />
       )}
 
-      {canCreateResources && (
+      {canManageProjectMembers && !canEditProjectDetails && !project.is_archived && (
+        <ProjectFormModal
+          isOpen={manageProjectOpen}
+          workspaceId={project.workspace_id}
+          project={project}
+          members={members}
+          mode="manage"
+          onClose={() => setManageProjectOpen(false)}
+          onSaved={() => {
+            setFeedback("Project updated.");
+            void loadProject();
+          }}
+        />
+      )}
+
+      {canCreateTasks && !project.is_archived && (
         <TaskFormModal
           isOpen={addTaskOpen}
         workspaceId={project.workspace_id}

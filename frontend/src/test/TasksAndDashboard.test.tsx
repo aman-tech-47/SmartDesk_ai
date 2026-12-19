@@ -109,7 +109,7 @@ const SAMPLE_TASK: Task = {
   workspace_id: "ws-1",
   title: "Ship Phase 2 UI",
   description: "Wire My Tasks and live Dashboard",
-  status: "todo",
+  status: "in_progress",
   priority: "high",
   due_date: "2026-12-20T12:00:00Z",
   assignee: {
@@ -125,6 +125,8 @@ const SAMPLE_TASK: Task = {
     email: "alex@example.com",
   },
   is_overdue: true,
+  is_archived: false,
+  archived_at: null,
   created_at: "2026-12-10T00:00:00Z",
   updated_at: "2026-12-10T00:00:00Z",
 };
@@ -201,7 +203,7 @@ describe("SmartDesk Phase 2 Tasks + Live Dashboard", () => {
     expect(dashboardApi.getSummary).toHaveBeenCalledTimes(2);
   });
 
-  it("lists, filters, completes, and deletes tasks on My Tasks", async () => {
+  it("lists, filters, and completes tasks on My Tasks without delete actions", async () => {
     vi.mocked(taskApi.list).mockResolvedValue({
       items: [SAMPLE_TASK],
       total: 1,
@@ -255,13 +257,11 @@ describe("SmartDesk Phase 2 Tasks + Live Dashboard", () => {
       });
     });
 
-    // Delete task
-    await user.click(
-      screen.getByRole("button", { name: /Delete Ship Phase 2 UI/i })
-    );
-    await waitFor(() => {
-      expect(taskApi.remove).toHaveBeenCalledWith("task-1");
-    });
+    // Tasks cannot be deleted from the UI
+    expect(
+      screen.queryByRole("button", { name: /Delete Ship Phase 2 UI/i })
+    ).not.toBeInTheDocument();
+    expect(taskApi.remove).not.toHaveBeenCalled();
   });
 
   it("renders Task Details, updates status and assignee, and handles 404", async () => {
