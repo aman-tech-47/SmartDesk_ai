@@ -41,14 +41,6 @@ class TaskEventSummary(BaseModel):
     title: str
 
 
-class TaskLabelSummary(BaseModel):
-    """Minimal label info attached to a task record."""
-
-    id: UUID
-    name: str
-    color: str | None = None
-
-
 class TaskChecklistItemResponse(BaseModel):
     """Single checklist item returned inside a task."""
 
@@ -179,7 +171,6 @@ class TaskCreateRequest(BaseModel):
     assignee_id: UUID | None = None
     project_id: UUID | None = None
     event_id: UUID | None = None
-    label_ids: list[UUID] = Field(default_factory=list)
 
     @field_validator("title")
     @classmethod
@@ -214,7 +205,6 @@ class TaskUpdateRequest(BaseModel):
     assignee_id: UUID | None = None
     project_id: UUID | None = None
     event_id: UUID | None = None
-    label_ids: list[UUID] | None = None
 
     @field_validator("title")
     @classmethod
@@ -255,7 +245,6 @@ class TaskResponse(BaseModel):
     project: TaskProjectSummary | None
     event: TaskEventSummary | None
     created_by: TaskUserSummary
-    labels: list[TaskLabelSummary] = Field(default_factory=list)
     checklist_items: list[TaskChecklistItemResponse] = Field(default_factory=list)
     checklist_total: int = 0
     checklist_done: int = 0

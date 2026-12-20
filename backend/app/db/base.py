@@ -3,7 +3,6 @@ from app.models.audit_log import AuditLog
 from app.models.auth_action_token import AuthActionToken, AuthTokenPurpose
 from app.models.email_log import EmailLog, EmailLogStatus
 from app.models.event import Event, EventParticipant
-from app.models.label import Label, TaskLabel
 from app.models.note import Note
 from app.models.notification import Notification, NotificationType
 from app.models.project import Project, ProjectMember, ProjectStatus
@@ -33,7 +32,6 @@ __all__ = [
     "Event",
     "EventParticipant",
     "InvitationStatus",
-    "Label",
     "Note",
     "Notification",
     "NotificationType",
@@ -46,7 +44,6 @@ __all__ = [
     "TaskChecklistItem",
     "TaskComment",
     "TaskDependency",
-    "TaskLabel",
     "TaskPriority",
     "TaskStatus",
     "User",

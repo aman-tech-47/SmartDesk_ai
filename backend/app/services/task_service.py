@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.permissions import Capability
 from app.models.event import Event
-from app.models.label import Label, TaskLabel
 from app.models.notification import NotificationType
 from app.models.project import Project
 from app.models.task import Task, TaskPriority, TaskStatus
@@ -22,7 +21,6 @@ from app.schemas.task import (
     TaskDependencySummary,
     TaskDueFilter,
     TaskEventSummary,
-    TaskLabelSummary,
     TaskListResponse,
     TaskOrder,
     TaskProjectSummary,
@@ -58,8 +56,6 @@ PRIORITY_SORT_VALUES: dict[str, int] = {
     TaskPriority.HIGH.value: 3,
     TaskPriority.CRITICAL.value: 4,
 }
-
-MAX_LABELS_PER_TASK = 10
 
 
 def ensure_utc(dt: datetime | None) -> datetime | None:
@@ -207,15 +203,6 @@ def serialize_task(
         dependency_lists = get_dependency_lists(db, task)
     blocked_by, blocks = dependency_lists or ([], [])
 
-    labels = [
-        TaskLabelSummary(
-            id=link.label.id, name=link.label.name, color=link.label.color
-        )
-        for link in sorted(
-            (link for link in task.label_links if link.label is not None),
-            key=lambda link: link.label.name.lower(),
-        )
-    ]
     checklist_items = [
         TaskChecklistItemResponse(
             id=item.id,
@@ -253,7 +240,6 @@ def serialize_task(
             else None
         ),
         created_by=user_summary(task.created_by),
-        labels=labels,
         checklist_items=checklist_items,
         checklist_total=len(checklist_items),
         checklist_done=sum(1 for item in checklist_items if item.is_done),
@@ -317,34 +303,6 @@ def validate_assignee(db: Session, workspace_id: UUID, user_id: UUID) -> None:
         )
 
 
-def validate_labels(
-    db: Session, workspace_id: UUID, label_ids: list[UUID]
-) -> list[Label]:
-    """Validate workspace labels for attachment to a task."""
-    unique_ids = list(dict.fromkeys(label_ids))
-    if len(unique_ids) > MAX_LABELS_PER_TASK:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"A task can have at most {MAX_LABELS_PER_TASK} labels.",
-        )
-    if not unique_ids:
-        return []
-    labels = list(
-        db.scalars(
-            select(Label).where(
-                Label.workspace_id == workspace_id, Label.id.in_(unique_ids)
-            )
-        ).all()
-    )
-    if len(labels) != len(unique_ids):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Labels must belong to the active workspace.",
-        )
-    by_id = {label.id: label for label in labels}
-    return [by_id[label_id] for label_id in unique_ids]
-
-
 def validate_project_and_event(
     db: Session,
     workspace_id: UUID,
@@ -385,7 +343,6 @@ def task_load_options():
         selectinload(Task.created_by),
         selectinload(Task.project),
         selectinload(Task.event),
-        selectinload(Task.label_links).selectinload(TaskLabel.label),
         selectinload(Task.checklist_items),
         selectinload(Task.comments),
     )
@@ -499,7 +456,6 @@ def list_tasks(
     unassigned: bool = False,
     created_by_id: UUID | None = None,
     created_by_me: bool = False,
-    label_id: UUID | None = None,
     project_id: UUID | None = None,
     event_id: UUID | None = None,
     due_filter: TaskDueFilter | None = None,
@@ -539,23 +495,6 @@ def list_tasks(
         conditions.append(Task.created_by_id == current_user.id)
     elif created_by_id is not None:
         conditions.append(Task.created_by_id == created_by_id)
-
-    if label_id is not None:
-        label = db.scalar(
-            select(Label).where(
-                Label.id == label_id, Label.workspace_id == workspace_id
-            )
-        )
-        if label is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Label must belong to the active workspace.",
-            )
-        conditions.append(
-            Task.id.in_(
-                select(TaskLabel.task_id).where(TaskLabel.label_id == label_id)
-            )
-        )
 
     if project_id is not None:
         conditions.append(Task.project_id == project_id)
@@ -668,7 +607,6 @@ def create_task(
     validate_project_and_event(
         db, payload.workspace_id, payload.project_id, payload.event_id
     )
-    labels = validate_labels(db, payload.workspace_id, payload.label_ids)
 
     task = Task(
         workspace_id=payload.workspace_id,
@@ -684,14 +622,6 @@ def create_task(
     )
     db.add(task)
     db.flush()
-    for label in labels:
-        db.add(
-            TaskLabel(
-                task_id=task.id,
-                label_id=label.id,
-                created_by_id=current_user.id,
-            )
-        )
     record_audit(
         db,
         workspace_id=payload.workspace_id,
@@ -701,18 +631,6 @@ def create_task(
         entity_id=str(task.id),
         summary=f'Created task "{task.title}"',
     )
-    if labels:
-        label_names = ", ".join(sorted(label.name for label in labels))
-        record_audit(
-            db,
-            workspace_id=payload.workspace_id,
-            actor_id=current_user.id,
-            action="task.labels_changed",
-            entity_type="task",
-            entity_id=str(task.id),
-            summary=f'Added labels to task "{task.title}"',
-            details=f"Added: {label_names}",
-        )
     if payload.assignee_id is not None:
         assignee = db.get(User, payload.assignee_id)
         assignee_name = assignee.full_name if assignee is not None else "a member"
@@ -842,7 +760,6 @@ def update_task(
         "due_date",
         "project_id",
         "event_id",
-        "label_ids",
     }
     if "status" in fields and not can_change_status:
         raise HTTPException(
@@ -928,35 +845,6 @@ def update_task(
         if payload.event_id != previous_event_id:
             validate_project_and_event(db, task.workspace_id, None, payload.event_id)
         task.event_id = payload.event_id
-
-    added_labels: list[str] = []
-    removed_labels: list[str] = []
-    if "label_ids" in fields:
-        if payload.label_ids is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Task labels cannot be null.",
-            )
-        desired = validate_labels(db, task.workspace_id, payload.label_ids)
-        current_links = {link.label_id: link for link in task.label_links}
-        desired_ids = {label.id for label in desired}
-        for label in desired:
-            if label.id not in current_links:
-                db.add(
-                    TaskLabel(
-                        task_id=task.id,
-                        label_id=label.id,
-                        created_by_id=current_user.id,
-                    )
-                )
-                added_labels.append(label.name)
-        for label_id, link in current_links.items():
-            if label_id not in desired_ids:
-                if link.label is not None:
-                    removed_labels.append(link.label.name)
-                task.label_links.remove(link)
-        added_labels.sort()
-        removed_labels.sort()
 
     if (
         "assignee_id" in fields
@@ -1113,22 +1001,6 @@ def update_task(
             entity_id=str(task.id),
             summary=f'Changed task "{task.title}" due date',
             details=f"Due date: {old_due} -> {new_due}",
-        )
-    if added_labels or removed_labels:
-        parts: list[str] = []
-        if added_labels:
-            parts.append(f"Added: {', '.join(added_labels)}")
-        if removed_labels:
-            parts.append(f"Removed: {', '.join(removed_labels)}")
-        record_audit(
-            db,
-            workspace_id=task.workspace_id,
-            actor_id=current_user.id,
-            action="task.labels_changed",
-            entity_type="task",
-            entity_id=str(task.id),
-            summary=f'Changed labels for task "{task.title}"',
-            details="; ".join(parts),
         )
     if status_changed:
         if task.status == TaskStatus.COMPLETED:

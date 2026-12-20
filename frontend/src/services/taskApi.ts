@@ -35,9 +35,6 @@ export function buildTaskQuery(params: TaskQueryParams): string {
   } else if (params.created_by_id) {
     searchParams.set("created_by_id", params.created_by_id);
   }
-  if (params.label_id) {
-    searchParams.set("label_id", params.label_id);
-  }
   if (params.project_id) {
     searchParams.set("project_id", params.project_id);
   }

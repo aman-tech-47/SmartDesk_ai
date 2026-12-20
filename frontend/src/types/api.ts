@@ -80,12 +80,6 @@ export interface TaskEventSummary {
   title: string;
 }
 
-export interface TaskLabelSummary {
-  id: string;
-  name: string;
-  color?: string | null;
-}
-
 export interface TaskChecklistItem {
   id: string;
   task_id: string;
@@ -129,20 +123,6 @@ export interface TaskDependencyListResponse {
   blocks: TaskDependencySummary[];
 }
 
-export interface Label {
-  id: string;
-  workspace_id: string;
-  name: string;
-  color: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface LabelListResponse {
-  items: Label[];
-  total: number;
-}
-
 export interface Task {
   id: string;
   workspace_id: string;
@@ -156,7 +136,6 @@ export interface Task {
   project: TaskProjectSummary | null;
   event: TaskEventSummary | null;
   created_by: TaskUserSummary;
-  labels?: TaskLabelSummary[];
   checklist_items?: TaskChecklistItem[];
   checklist_total?: number;
   checklist_done?: number;
@@ -188,7 +167,6 @@ export interface TaskCreatePayload {
   assignee_id?: string | null;
   project_id?: string | null;
   event_id?: string | null;
-  label_ids?: string[];
 }
 
 export interface TaskUpdatePayload {
@@ -200,7 +178,6 @@ export interface TaskUpdatePayload {
   assignee_id?: string | null;
   project_id?: string | null;
   event_id?: string | null;
-  label_ids?: string[];
 }
 
 export interface TaskQueryParams {
@@ -213,7 +190,6 @@ export interface TaskQueryParams {
   unassigned?: boolean;
   created_by_id?: string;
   created_by_me?: boolean;
-  label_id?: string;
   project_id?: string;
   event_id?: string;
   due_filter?: TaskDueFilter | "";

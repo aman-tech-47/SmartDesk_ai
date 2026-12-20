@@ -5,7 +5,7 @@ from urllib.parse import parse_qs
 from uuid import UUID
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -378,7 +378,7 @@ def test_phase7_removed_member_assignee_and_email_blocking(
     assert open_task["id"]
 
 
-def test_phase7_labels_checklists_and_comments(
+def test_phase7_checklists_and_comments(
     client: TestClient, db_session: Session
 ) -> None:
     owner = _register_verified(client, "Owner", "p7lc-owner@example.com")
@@ -397,89 +397,14 @@ def test_phase7_labels_checklists_and_comments(
     _add_member(db_session, ws_id, assignee, WorkspaceRole.MEMBER)
     _add_member(db_session, ws_id, viewer, WorkspaceRole.VIEWER)
 
-    # Label CRUD and RBAC.
-    assert (
-        client.post(
-            "/api/v1/labels",
-            json={"workspace_id": ws_id, "name": "Urgent"},
-            headers=creator_h,
-        ).status_code
-        == 403
-    )
-    label_res = client.post(
-        "/api/v1/labels",
-        json={"workspace_id": ws_id, "name": "Urgent", "color": "#ff0000"},
-        headers=owner_h,
-    )
-    assert label_res.status_code == 201, label_res.text
-    label = label_res.json()
-    assert (
-        client.post(
-            "/api/v1/labels",
-            json={"workspace_id": ws_id, "name": "urgent"},
-            headers=owner_h,
-        ).status_code
-        == 409
-    )
-    renamed = client.patch(
-        f"/api/v1/labels/{label['id']}",
-        json={"name": "Priority Work"},
-        headers=owner_h,
-    )
-    assert renamed.status_code == 200
-    assert renamed.json()["name"] == "Priority Work"
-    assert client.get(f"/api/v1/labels?workspace_id={ws_id}", headers=viewer_h).status_code == 200
-    assert client.get(f"/api/v1/labels?workspace_id={ws_id}", headers=outsider_h).status_code == 403
-
-    foreign_label = client.post(
-        "/api/v1/labels",
-        json={"workspace_id": other_ws, "name": "Foreign"},
-        headers=outsider_h,
-    ).json()
-
     task = _create_task(
         client,
         ws_id,
         creator_h,
-        title="Label and comment task",
+        title="Checklist and comment task",
         status="in_progress",
         assignee_id=_user_id(assignee),
-        label_ids=[label["id"]],
     )
-    assert [item["name"] for item in task["labels"]] == ["Priority Work"]
-    filtered = client.get(
-        f"/api/v1/tasks?workspace_id={ws_id}&label_id={label['id']}",
-        headers=viewer_h,
-    )
-    assert [t["id"] for t in filtered.json()["items"]] == [task["id"]]
-    assert (
-        client.patch(
-            f"/api/v1/tasks/{task['id']}",
-            json={"label_ids": [label["id"]]},
-            headers=viewer_h,
-        ).status_code
-        == 403
-    )
-    assert (
-        client.patch(
-            f"/api/v1/tasks/{task['id']}",
-            json={"label_ids": [foreign_label["id"]]},
-            headers=creator_h,
-        ).status_code
-        == 400
-    )
-    cleared = client.patch(
-        f"/api/v1/tasks/{task['id']}",
-        json={"label_ids": []},
-        headers=creator_h,
-    )
-    assert cleared.status_code == 200
-    assert cleared.json()["labels"] == []
-    assert (
-        client.delete(f"/api/v1/labels/{label['id']}", headers=creator_h).status_code
-        == 403
-    )
-    assert client.delete(f"/api/v1/labels/{label['id']}", headers=owner_h).status_code == 204
 
     # Checklist permissions, progress, and audit.
     item1 = client.post(
@@ -617,7 +542,6 @@ def test_phase7_labels_checklists_and_comments(
 
     actions = [a["action"] for a in _audit_for_task(client, ws_id, task["id"], owner_h)]
     for expected in (
-        "task.labels_changed",
         "task.checklist_item_added",
         "task.checklist_item_toggled",
         "task.checklist_item_updated",
@@ -847,3 +771,82 @@ def test_phase7_dependencies_archive_restore_and_history(
     assert member_history == []
     owner_history = _audit_for_task(client, ws_id, dependent["id"], owner_h)
     assert owner_history
+
+
+def test_phase7_labels_removed_from_api_schema_and_database(
+    client: TestClient, db_session: Session
+) -> None:
+    owner = _register_verified(client, "Owner", "p7nolabel-owner@example.com")
+    ws_id = _create_workspace(client, owner["access_token"], "No Labels Desk")
+    headers = _headers(owner["access_token"])
+
+    # Label endpoints no longer exist.
+    assert (
+        client.get(f"/api/v1/labels?workspace_id={ws_id}", headers=headers).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/labels",
+            json={"workspace_id": ws_id, "name": "Urgent"},
+            headers=headers,
+        ).status_code
+        == 404
+    )
+    assert (
+        client.patch(
+            "/api/v1/labels/00000000-0000-0000-0000-000000000000",
+            json={"name": "Renamed"},
+            headers=headers,
+        ).status_code
+        == 404
+    )
+    assert (
+        client.delete(
+            "/api/v1/labels/00000000-0000-0000-0000-000000000000",
+            headers=headers,
+        ).status_code
+        == 404
+    )
+
+    # Label routes, schemas, and fields are absent from the OpenAPI contract.
+    openapi = client.get("/openapi.json").json()
+    assert not any("label" in path.lower() for path in openapi["paths"])
+    schemas = openapi["components"]["schemas"]
+    assert "TaskLabelSummary" not in schemas
+    assert "LabelResponse" not in schemas
+    assert "LabelCreateRequest" not in schemas
+    assert "labels" not in schemas["TaskResponse"].get("properties", {})
+    assert "label_ids" not in schemas["TaskCreateRequest"].get("properties", {})
+    assert "label_ids" not in schemas["TaskUpdateRequest"].get("properties", {})
+    task_list_params = openapi["paths"]["/api/v1/tasks"]["get"].get("parameters", [])
+    assert "label_id" not in {param["name"] for param in task_list_params}
+
+    # Existing task create, list, and update flows stay intact.
+    task = _create_task(
+        client,
+        ws_id,
+        headers,
+        title="Task without labels",
+        label_ids=["00000000-0000-0000-0000-000000000000"],
+    )
+    assert "labels" not in task
+    assert task["title"] == "Task without labels"
+    listed = client.get(
+        f"/api/v1/tasks?workspace_id={ws_id}", headers=headers
+    )
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()["items"]] == [task["id"]]
+    updated = client.patch(
+        f"/api/v1/tasks/{task['id']}",
+        json={"title": "Renamed task", "label_ids": []},
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["title"] == "Renamed task"
+    assert "labels" not in updated.json()
+
+    # Label tables are gone from the application schema.
+    table_names = set(inspect(db_session.get_bind()).get_table_names())
+    assert "labels" not in table_names
+    assert "task_labels" not in table_names

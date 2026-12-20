@@ -23,7 +23,6 @@ AUDIT_CATEGORY_ENTITY_TYPES: dict[str, tuple[str, ...]] = {
     "event": ("event",),
     "note": ("note",),
     "workspace": ("workspace", "user", "workspace_invite"),
-    "label": ("label",),
 }
 
 

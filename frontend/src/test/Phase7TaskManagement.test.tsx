@@ -1,4 +1,6 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+// @ts-expect-error Node built-in types are not part of the frontend bundle.
+import { readFileSync } from "node:fs";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,14 +8,19 @@ import App from "../app/App";
 import { auditApi } from "../services/auditApi";
 import { authApi } from "../services/authApi";
 import { eventApi } from "../services/eventApi";
-import { labelApi } from "../services/labelApi";
 import { projectApi } from "../services/projectApi";
 import { taskApi } from "../services/taskApi";
 import { tokenStorage } from "../services/tokenStorage";
 import { workspaceApi } from "../services/workspaceApi";
+
+declare const process: { cwd(): string };
+
+const globalCss = readFileSync(
+  `${process.cwd()}/src/styles/global.css`,
+  "utf8"
+);
 import type {
   AuditLog,
-  Label,
   Task,
   TaskComment,
   Workspace,
@@ -62,15 +69,6 @@ vi.mock("../services/taskApi", () => ({
     addComment: vi.fn(),
     updateComment: vi.fn(),
     deleteComment: vi.fn(),
-  },
-}));
-
-vi.mock("../services/labelApi", () => ({
-  labelApi: {
-    list: vi.fn(),
-    create: vi.fn(),
-    update: vi.fn(),
-    remove: vi.fn(),
   },
 }));
 
@@ -152,17 +150,6 @@ const MOCK_MEMBERS: WorkspaceMember[] = [
   },
 ];
 
-const MOCK_LABELS: Label[] = [
-  {
-    id: "label-1",
-    workspace_id: "ws-1",
-    name: "Backend",
-    color: "#2563eb",
-    created_at: "2026-12-04T00:00:00Z",
-    updated_at: "2026-12-04T00:00:00Z",
-  },
-];
-
 const BASE_TASK: Task = {
   id: "task-1",
   workspace_id: "ws-1",
@@ -184,7 +171,6 @@ const BASE_TASK: Task = {
     full_name: "Alex Rivera",
     email: "alex@example.com",
   },
-  labels: [{ id: "label-1", name: "Backend", color: "#2563eb" }],
   checklist_items: [
     {
       id: "item-1",
@@ -231,7 +217,6 @@ const OTHER_TASK: Task = {
   ...BASE_TASK,
   id: "task-2",
   title: "Other workspace task",
-  labels: [],
   checklist_items: [],
   checklist_total: 0,
   checklist_done: 0,
@@ -290,7 +275,6 @@ function mockCommonLists() {
     page_size: 100,
     total_pages: 1,
   });
-  vi.mocked(labelApi.list).mockResolvedValue({ items: MOCK_LABELS, total: 1 });
 }
 
 describe("Phase 7 Advanced Task Management UI", () => {
@@ -323,9 +307,8 @@ describe("Phase 7 Advanced Task Management UI", () => {
     expect(
       within(screen.getByRole("table")).getByText("Critical")
     ).toBeInTheDocument();
-    expect(
-      within(screen.getByRole("table")).getByText("Backend")
-    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Filter by label")).not.toBeInTheDocument();
+    expect(screen.queryByText("Labels")).not.toBeInTheDocument();
     expect(screen.getByText("Checklist 1/2")).toBeInTheDocument();
     expect(
       screen.getByRole("option", { name: "Critical" })
@@ -362,16 +345,6 @@ describe("Phase 7 Advanced Task Management UI", () => {
     });
 
     await user.selectOptions(
-      screen.getByLabelText("Filter by label"),
-      "label-1"
-    );
-    await waitFor(() => {
-      expect(taskApi.list).toHaveBeenLastCalledWith(
-        expect.objectContaining({ label_id: "label-1" })
-      );
-    });
-
-    await user.selectOptions(
       screen.getByLabelText("Sort tasks by"),
       "priority"
     );
@@ -393,7 +366,7 @@ describe("Phase 7 Advanced Task Management UI", () => {
     });
   });
 
-  it("renders labels, checklist, dependencies, comments, history, and edits them", async () => {
+  it("renders checklist, dependencies, comments, history, and edits them", async () => {
     vi.mocked(taskApi.list).mockResolvedValue({
       items: [BASE_TASK, OTHER_TASK],
       total: 2,
@@ -543,12 +516,10 @@ describe("Phase 7 Advanced Task Management UI", () => {
     expect(
       screen.getByRole("checkbox", { name: /Mark Prepare content/i })
     ).toBeDisabled();
-    expect(
-      screen.queryByRole("button", { name: /Add Dependency/i })
-    ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("checkbox", { name: /Backend/i })
-    ).toBeDisabled();
+        expect(screen.queryByRole("button", { name: /Add Dependency/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("Labels")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Edit comment/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete comment/i })).not.toBeInTheDocument();
     unmount();
 
     vi.mocked(workspaceApi.list).mockResolvedValue([
@@ -580,5 +551,314 @@ describe("Phase 7 Advanced Task Management UI", () => {
         expect.objectContaining({ workspace_id: "ws-2" })
       );
     });
+  });
+
+  it("adds comments immediately, prevents duplicate submits, clears input, and recovers from errors", async () => {
+    vi.mocked(taskApi.get).mockResolvedValue(BASE_TASK);
+    vi.mocked(auditApi.list).mockResolvedValue({
+      items: [HISTORY_ENTRY],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+    });
+    let serverComments: TaskComment[] = [SAMPLE_COMMENT];
+    vi.mocked(taskApi.listComments).mockImplementation(async () => ({
+      items: [...serverComments],
+      total: serverComments.length,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+    }));
+    let resolveAdd!: (comment: TaskComment) => void;
+    vi.mocked(taskApi.addComment).mockImplementationOnce(
+      () =>
+        new Promise<TaskComment>((resolve) => {
+          resolveAdd = resolve;
+        })
+    );
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/app/tasks/task-1"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText("Looks good to me")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("New comment"), "New immediate comment");
+    await user.click(screen.getByRole("button", { name: "Add Comment" }));
+
+    // Optimistic comment appears before the API resolves and the input clears.
+    expect(screen.getByText("New immediate comment")).toBeInTheDocument();
+    expect(screen.getByLabelText("New comment")).toHaveValue("");
+    expect(
+      screen.getByRole("button", { name: "Posting..." })
+    ).toBeDisabled();
+
+    // A second submit attempt while pending must not create a duplicate call.
+    fireEvent.submit(screen.getByLabelText("New comment").closest("form")!);
+    expect(taskApi.addComment).toHaveBeenCalledTimes(1);
+
+    const savedComment: TaskComment = {
+      ...SAMPLE_COMMENT,
+      id: "comment-2",
+      body: "New immediate comment",
+      author: {
+        user_id: "user-1",
+        full_name: "Alex Rivera",
+        email: "alex@example.com",
+      },
+    };
+    serverComments = [SAMPLE_COMMENT, savedComment];
+    resolveAdd(savedComment);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Posting..." })
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("New immediate comment")).toBeInTheDocument();
+
+    // Failed submission removes the optimistic item and restores the text.
+    vi.mocked(taskApi.addComment).mockRejectedValueOnce(
+      new Error("Server unavailable")
+    );
+    await user.type(screen.getByLabelText("New comment"), "Will fail");
+    await user.click(screen.getByRole("button", { name: "Add Comment" }));
+    expect(screen.getByText("Will fail")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText("Server unavailable")).toBeInTheDocument();
+    });
+    expect(
+      document.querySelector(".comment-list")?.textContent ?? ""
+    ).not.toContain("Will fail");
+    expect(screen.getByLabelText("New comment")).toHaveValue("Will fail");
+  });
+
+  it("updates edited comments and removes deleted comments immediately", async () => {
+    vi.mocked(taskApi.get).mockResolvedValue(BASE_TASK);
+    vi.mocked(auditApi.list).mockResolvedValue({
+      items: [HISTORY_ENTRY],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+    });
+    const ownComment: TaskComment = {
+      ...SAMPLE_COMMENT,
+      id: "comment-own",
+      body: "Original own",
+      author: {
+        user_id: "user-1",
+        full_name: "Alex Rivera",
+        email: "alex@example.com",
+      },
+    };
+    let serverComments: TaskComment[] = [ownComment];
+    vi.mocked(taskApi.listComments).mockImplementation(async () => ({
+      items: [...serverComments],
+      total: serverComments.length,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+    }));
+    let resolveEdit!: (comment: TaskComment) => void;
+    vi.mocked(taskApi.updateComment).mockImplementationOnce(
+      () =>
+        new Promise<TaskComment>((resolve) => {
+          resolveEdit = resolve;
+        })
+    );
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/app/tasks/task-1"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText("Original own")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Edit comment" }));
+    const editBox = screen.getByLabelText("Edit comment");
+    await user.clear(editBox);
+    await user.type(editBox, "Edited own");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    // Edit appears immediately, before the API resolves.
+    expect(screen.getByText("Edited own")).toBeInTheDocument();
+    expect(taskApi.updateComment).toHaveBeenCalledWith(
+      "task-1",
+      "comment-own",
+      "Edited own"
+    );
+
+    const editedComment: TaskComment = {
+      ...ownComment,
+      body: "Edited own",
+      edited_at: "2026-12-12T10:00:00Z",
+      updated_at: "2026-12-12T10:00:00Z",
+    };
+    serverComments = [editedComment];
+    resolveEdit(editedComment);
+    await waitFor(() => {
+      expect(screen.getByText(/\(edited\)/)).toBeInTheDocument();
+    });
+
+    let resolveDelete!: () => void;
+    vi.mocked(taskApi.deleteComment).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDelete = () => {
+            serverComments = [];
+            resolve();
+          };
+        })
+    );
+    await user.click(screen.getByRole("button", { name: "Delete comment" }));
+
+    // Delete removes the comment immediately, before the API resolves.
+    expect(screen.queryByText("Edited own")).not.toBeInTheDocument();
+    expect(taskApi.deleteComment).toHaveBeenCalledWith(
+      "task-1",
+      "comment-own"
+    );
+    resolveDelete();
+    await waitFor(() => {
+      expect(screen.getByText("No comments yet.")).toBeInTheDocument();
+    });
+  });
+
+  it("uses the two-column Task Details layout with responsive stacking rules", async () => {
+    vi.mocked(taskApi.get).mockResolvedValue(BASE_TASK);
+    vi.mocked(taskApi.listComments).mockResolvedValue({
+      items: [SAMPLE_COMMENT],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+    });
+    vi.mocked(auditApi.list).mockResolvedValue({
+      items: [HISTORY_ENTRY],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/app/tasks/task-1"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Ship Phase 7" })
+    ).toBeInTheDocument();
+    const layout = document.querySelector(".task-detail-layout");
+    expect(layout).not.toBeNull();
+    const left = layout!.querySelector(".task-detail-column-left");
+    const right = layout!.querySelector(".task-detail-column-right");
+    expect(left).not.toBeNull();
+    expect(right).not.toBeNull();
+
+    expect(
+      Array.from(left!.querySelectorAll("h2")).map((el) => el.textContent?.trim())
+    ).toEqual(["Description", "Checklist", "Comments"]);
+    expect(
+      Array.from(right!.querySelectorAll("h2")).map((el) => el.textContent?.trim())
+    ).toEqual(["Task Details", "Dependencies", "Task History"]);
+    expect(
+      within(left as HTMLElement).getByRole("heading", { name: "Description" })
+    ).toBeInTheDocument();
+    expect(
+      within(left as HTMLElement).getByRole("heading", { name: "Checklist" })
+    ).toBeInTheDocument();
+    expect(
+      within(left as HTMLElement).getByRole("heading", { name: "Comments" })
+    ).toBeInTheDocument();
+    expect(
+      within(right as HTMLElement).getByRole("heading", { name: "Task Details" })
+    ).toBeInTheDocument();
+    expect(
+      within(right as HTMLElement).getByRole("heading", { name: "Dependencies" })
+    ).toBeInTheDocument();
+    expect(
+      within(right as HTMLElement).getByRole("heading", { name: "Task History" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Labels")).not.toBeInTheDocument();
+
+    expect(globalCss).toContain(".task-detail-layout");
+    expect(globalCss).toContain(
+      "grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr)"
+    );
+    expect(globalCss).toContain("@media (max-width: 960px)");
+    expect(globalCss).toMatch(/\.task-detail-column\s*\{\s*display:\s*contents;/);
+    expect(globalCss).toMatch(/\.task-card-details\s*\{\s*order:\s*2;/);
+    expect(globalCss).not.toContain(".label-chip");
+    expect(globalCss).not.toContain(".label-manager");
+    expect(globalCss).not.toContain(".label-checkbox-grid");
+  });
+
+  it("removes Labels from task creation and editing forms", async () => {
+    vi.mocked(taskApi.list).mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+    });
+    const user = userEvent.setup();
+    const first = render(
+      <MemoryRouter initialEntries={["/app/tasks"]}>
+        <App />
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("No tasks yet")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /New Task/i }));
+    expect(
+      await screen.findByRole("button", { name: "Save Task" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Labels")).not.toBeInTheDocument();
+    expect(screen.queryByText("No workspace labels yet.")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    first.unmount();
+
+    vi.mocked(taskApi.get).mockResolvedValue(BASE_TASK);
+    vi.mocked(taskApi.list).mockResolvedValue({
+      items: [BASE_TASK],
+      total: 1,
+      page: 1,
+      page_size: 100,
+      total_pages: 1,
+    });
+    vi.mocked(taskApi.listComments).mockResolvedValue({
+      items: [SAMPLE_COMMENT],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      total_pages: 1,
+    });
+    vi.mocked(auditApi.list).mockResolvedValue({
+      items: [HISTORY_ENTRY],
+      total: 1,
+      page: 1,
+      page_size: 10,
+      total_pages: 1,
+    });
+    render(
+      <MemoryRouter initialEntries={["/app/tasks/task-1"]}>
+        <App />
+      </MemoryRouter>
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Ship Phase 7" })
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Edit Task/i }));
+    expect(
+      await screen.findByRole("button", { name: "Update Task" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Labels")).not.toBeInTheDocument();
+    expect(screen.queryByText("No workspace labels yet.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /Backend/i })).not.toBeInTheDocument();
   });
 });
