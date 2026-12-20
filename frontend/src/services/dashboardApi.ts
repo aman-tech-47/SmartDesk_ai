@@ -1,12 +1,19 @@
 import { apiRequest } from "./apiClient";
-import type { DashboardSummary } from "../types/api";
+import type { DashboardRange, DashboardSummary } from "../types/api";
 
 export const dashboardApi = {
-  getSummary(workspaceId: string, rangeDays?: number): Promise<DashboardSummary> {
+  getSummary(
+    workspaceId: string,
+    rangeOrDays?: DashboardRange | number
+  ): Promise<DashboardSummary> {
     const params = new URLSearchParams({ workspace_id: workspaceId });
-    if (rangeDays !== undefined) {
-      params.set("range_days", String(rangeDays));
+    if (typeof rangeOrDays === "number") {
+      params.set("range_days", String(rangeOrDays));
+    } else if (rangeOrDays && rangeOrDays !== "all") {
+      params.set("range", rangeOrDays);
     }
-    return apiRequest<DashboardSummary>(`/dashboard/summary?${params.toString()}`);
+    return apiRequest<DashboardSummary>(
+      `/dashboard/summary?${params.toString()}`
+    );
   },
 };

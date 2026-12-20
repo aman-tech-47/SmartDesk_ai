@@ -1,3 +1,4 @@
+from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -17,14 +18,22 @@ def get_audit_logs(
     workspace_id: UUID = Query(...),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    category: str | None = Query(default=None),
+    actor_id: UUID | None = Query(default=None),
+    from_date: date | None = Query(default=None),
+    to_date: date | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AuditLogListResponse:
-    """List workspace audit history for any workspace role."""
+    """List workspace audit history visible to the current workspace role."""
     return list_audit_logs(
         db,
         workspace_id,
         current_user,
         page=page,
         page_size=page_size,
+        category=category,
+        actor_id=actor_id,
+        from_date=from_date,
+        to_date=to_date,
     )

@@ -18,6 +18,7 @@ class AuditLogResponse(BaseModel):
     details: str | None
     actor: TaskUserSummary | None
     created_at: datetime
+    resource_available: bool = False
 
 
 class AuditLogListResponse(BaseModel):

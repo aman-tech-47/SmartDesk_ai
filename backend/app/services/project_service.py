@@ -48,7 +48,10 @@ def project_task_stats_map(
     """Return {project_id: (total_tasks, completed_tasks)} in one aggregated query."""
     if not project_ids:
         return {}
-    conditions = [Task.project_id.in_(project_ids)]
+    conditions = [
+        Task.project_id.in_(project_ids),
+        Task.archived_at.is_(None),
+    ]
     if workspace_id is not None:
         conditions.append(Task.workspace_id == workspace_id)
     rows = db.execute(
@@ -240,6 +243,28 @@ def create_project(
     for user_id in member_ids:
         db.add(ProjectMember(project_id=project.id, user_id=user_id))
 
+    initial_member_ids = [uid for uid in member_ids if uid != current_user.id]
+    if initial_member_ids:
+        initial_members = {
+            user.id: user
+            for user in db.scalars(
+                select(User).where(User.id.in_(initial_member_ids))
+            ).all()
+        }
+        for member_id in initial_member_ids:
+            member = initial_members.get(member_id)
+            member_name = member.full_name if member is not None else "a member"
+            record_audit(
+                db,
+                workspace_id=payload.workspace_id,
+                actor_id=current_user.id,
+                action="project.member_added",
+                entity_type="project",
+                entity_id=str(project.id),
+                summary=f'Added {member_name} to project "{project.name}"',
+                details=f"Member: {member_name}",
+            )
+
     notify_users(
         db,
         workspace_id=payload.workspace_id,
@@ -319,8 +344,11 @@ def get_project_detail(
     ).all()
 
     now_utc = datetime.now(UTC)
-    completed_count = sum(1 for task in tasks if task.status == TaskStatus.COMPLETED)
-    stats_map = {project.id: (len(tasks), completed_count)}
+    active_tasks = [task for task in tasks if task.archived_at is None]
+    completed_count = sum(
+        1 for task in active_tasks if task.status == TaskStatus.COMPLETED
+    )
+    stats_map = {project.id: (len(active_tasks), completed_count)}
     base = serialize_project(project, stats_map)
     return ProjectDetailResponse(
         **base.model_dump(),
@@ -481,8 +509,6 @@ def update_project(
         audit_changes.append("due date")
     if project.status != previous_status:
         audit_changes.append(f"status changed to {project.status.value}")
-    if current_member_ids != previous_member_ids:
-        audit_changes.append("members updated")
     if audit_changes:
         record_audit(
             db,
@@ -494,6 +520,47 @@ def update_project(
             summary=f'Updated project "{project.name}"',
             details="; ".join(audit_changes),
         )
+
+    added_audit_member_ids = sorted(
+        current_member_ids - previous_member_ids, key=str
+    )
+    removed_audit_member_ids = sorted(
+        previous_member_ids - current_member_ids, key=str
+    )
+    changed_audit_member_ids = added_audit_member_ids + removed_audit_member_ids
+    if changed_audit_member_ids:
+        changed_members = {
+            user.id: user
+            for user in db.scalars(
+                select(User).where(User.id.in_(changed_audit_member_ids))
+            ).all()
+        }
+        for member_id in added_audit_member_ids:
+            member = changed_members.get(member_id)
+            member_name = member.full_name if member is not None else "a member"
+            record_audit(
+                db,
+                workspace_id=project.workspace_id,
+                actor_id=current_user.id,
+                action="project.member_added",
+                entity_type="project",
+                entity_id=str(project.id),
+                summary=f'Added {member_name} to project "{project.name}"',
+                details=f"Member: {member_name}",
+            )
+        for member_id in removed_audit_member_ids:
+            member = changed_members.get(member_id)
+            member_name = member.full_name if member is not None else "a member"
+            record_audit(
+                db,
+                workspace_id=project.workspace_id,
+                actor_id=current_user.id,
+                action="project.member_removed",
+                entity_type="project",
+                entity_id=str(project.id),
+                summary=f'Removed {member_name} from project "{project.name}"',
+                details=f"Member: {member_name}",
+            )
 
     db.add(project)
     db.commit()

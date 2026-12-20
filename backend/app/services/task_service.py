@@ -353,6 +353,19 @@ def create_task(
         entity_id=str(task.id),
         summary=f'Created task "{task.title}"',
     )
+    if payload.assignee_id is not None:
+        assignee = db.get(User, payload.assignee_id)
+        assignee_name = assignee.full_name if assignee is not None else "a member"
+        record_audit(
+            db,
+            workspace_id=payload.workspace_id,
+            actor_id=current_user.id,
+            action="task.assigned",
+            entity_type="task",
+            entity_id=str(task.id),
+            summary=f'Assigned task "{task.title}" to {assignee_name}',
+            details=f"Assignee: {assignee_name}",
+        )
 
     if payload.assignee_id is not None and payload.assignee_id != current_user.id:
         notify_users(
@@ -611,19 +624,59 @@ def update_task(
             details=", ".join(changed_details),
         )
     if task.status != previous_status:
+        if task.status == TaskStatus.COMPLETED:
+            status_action = "task.completed"
+            status_summary = f'Completed task "{task.title}"'
+        elif previous_status == TaskStatus.COMPLETED:
+            status_action = "task.reopened"
+            status_summary = f'Reopened task "{task.title}"'
+        else:
+            status_action = "task.status_changed"
+            status_summary = (
+                f'Changed task "{task.title}" status from '
+                f"{previous_status.value} to {task.status.value}"
+            )
         record_audit(
             db,
             workspace_id=task.workspace_id,
             actor_id=current_user.id,
-            action="task.status_changed",
+            action=status_action,
             entity_type="task",
             entity_id=str(task.id),
-            summary=(
-                f'Changed task "{task.title}" status from '
-                f"{previous_status.value} to {task.status.value}"
+            summary=status_summary,
+            details=(
+                f"Status: {previous_status.value} -> {task.status.value}"
             ),
         )
     if "assignee_id" in fields and task.assignee_id != previous_assignee_id:
+        if task.assignee_id is not None:
+            current_assignee = db.get(User, task.assignee_id)
+            assignee_name = (
+                current_assignee.full_name
+                if current_assignee is not None
+                else "a member"
+            )
+        else:
+            assignee_name = "Unassigned"
+        if previous_assignee_id is not None:
+            previous_assignee = db.get(User, previous_assignee_id)
+            previous_assignee_name = (
+                previous_assignee.full_name
+                if previous_assignee is not None
+                else "another member"
+            )
+        else:
+            previous_assignee_name = "Unassigned"
+        if task.assignee_id is None:
+            assignment_summary = f'Unassigned task "{task.title}"'
+        elif previous_assignee_id is None:
+            assignment_summary = (
+                f'Assigned task "{task.title}" to {assignee_name}'
+            )
+        else:
+            assignment_summary = (
+                f'Reassigned task "{task.title}" to {assignee_name}'
+            )
         record_audit(
             db,
             workspace_id=task.workspace_id,
@@ -631,7 +684,10 @@ def update_task(
             action="task.reassigned",
             entity_type="task",
             entity_id=str(task.id),
-            summary=f'Reassigned task "{task.title}"',
+            summary=assignment_summary,
+            details=(
+                f"Assignee: {previous_assignee_name} -> {assignee_name}"
+            ),
         )
 
     db.add(task)
