@@ -7,6 +7,7 @@ from app.api.v1.routers import (
     dashboard,
     events,
     health,
+    labels,
     notes,
     notifications,
     projects,
@@ -24,6 +25,7 @@ api_router.include_router(audit.router)
 api_router.include_router(users.router)
 api_router.include_router(workspaces.router)
 api_router.include_router(tasks.router)
+api_router.include_router(labels.router)
 api_router.include_router(projects.router)
 api_router.include_router(events.router)
 api_router.include_router(calendar.router)

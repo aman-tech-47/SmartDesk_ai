@@ -11,6 +11,8 @@ export const auditApi = {
     if (params.actor_id) query.set("actor_id", params.actor_id);
     if (params.from_date) query.set("from_date", params.from_date);
     if (params.to_date) query.set("to_date", params.to_date);
+    if (params.entity_type) query.set("entity_type", params.entity_type);
+    if (params.entity_id) query.set("entity_id", params.entity_id);
     return apiRequest<AuditLogListResponse>(`/audit?${query.toString()}`);
   },
 };

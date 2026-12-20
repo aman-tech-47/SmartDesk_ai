@@ -23,6 +23,7 @@ AUDIT_CATEGORY_ENTITY_TYPES: dict[str, tuple[str, ...]] = {
     "event": ("event",),
     "note": ("note",),
     "workspace": ("workspace", "user", "workspace_invite"),
+    "label": ("label",),
 }
 
 
@@ -253,6 +254,8 @@ def list_audit_logs(
     actor_id: UUID | None = None,
     from_date: date | None = None,
     to_date: date | None = None,
+    entity_type: str | None = None,
+    entity_id: str | None = None,
 ) -> AuditLogListResponse:
     """List workspace audit entries visible to the current workspace role."""
     membership = ensure_membership(db, workspace_id, current_user.id)
@@ -276,6 +279,11 @@ def list_audit_logs(
 
     if actor_id is not None:
         conditions.append(AuditLog.actor_id == actor_id)
+
+    if entity_type:
+        conditions.append(AuditLog.entity_type == entity_type)
+    if entity_id:
+        conditions.append(AuditLog.entity_id == entity_id)
 
     if from_date is not None:
         conditions.append(AuditLog.created_at >= _utc_day_start(from_date))

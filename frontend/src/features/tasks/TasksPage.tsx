@@ -5,7 +5,7 @@ import {
   Plus,
   Search,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useWorkspace } from "../../app/WorkspaceContext";
 import { usePermissionErrorHandler, usePermissions } from "../../app/permissions";
@@ -14,15 +14,19 @@ import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
 import { ReadOnlyNotice } from "../../components/ui/PermissionNotice";
 import { eventApi } from "../../services/eventApi";
+import { labelApi } from "../../services/labelApi";
 import { projectApi } from "../../services/projectApi";
 import { taskApi } from "../../services/taskApi";
 import { workspaceApi } from "../../services/workspaceApi";
 import type {
+  Label,
   Project,
   Task,
   TaskDueFilter,
   TaskListResponse,
+  TaskOrder,
   TaskPriority,
+  TaskSort,
   TaskStatus,
   WorkspaceEvent,
   WorkspaceMember,
@@ -37,6 +41,7 @@ import {
 import { TaskFormModal } from "./TaskFormModal";
 
 const PAGE_SIZE = 10;
+const SEARCH_DEBOUNCE_MS = 250;
 
 const VALID_STATUSES = new Set<TaskStatus>([
   "todo",
@@ -44,13 +49,26 @@ const VALID_STATUSES = new Set<TaskStatus>([
   "blocked",
   "completed",
 ]);
-const VALID_PRIORITIES = new Set<TaskPriority>(["low", "medium", "high"]);
+const VALID_PRIORITIES = new Set<TaskPriority>([
+  "low",
+  "medium",
+  "high",
+  "critical",
+]);
 const VALID_DUE_FILTERS = new Set<TaskDueFilter>([
   "overdue",
   "today",
   "upcoming",
   "no_due_date",
 ]);
+const VALID_SORTS = new Set<TaskSort>([
+  "due_date",
+  "priority",
+  "title",
+  "created_at",
+  "updated_at",
+]);
+const VALID_ORDERS = new Set<TaskOrder>(["asc", "desc"]);
 
 function parseStatusParam(raw: string | null): TaskStatus | "" {
   return raw && VALID_STATUSES.has(raw as TaskStatus) ? (raw as TaskStatus) : "";
@@ -68,6 +86,16 @@ function parseDueParam(raw: string | null): TaskDueFilter | "" {
     : "";
 }
 
+function parseSortParam(raw: string | null): TaskSort {
+  return raw && VALID_SORTS.has(raw as TaskSort)
+    ? (raw as TaskSort)
+    : "due_date";
+}
+
+function parseOrderParam(raw: string | null): TaskOrder | "" {
+  return raw && VALID_ORDERS.has(raw as TaskOrder) ? (raw as TaskOrder) : "";
+}
+
 export function TasksPage() {
   const { activeWorkspace } = useWorkspace();
   const {
@@ -80,6 +108,9 @@ export function TasksPage() {
   const permissionError = usePermissionErrorHandler();
   const [searchParams, setSearchParams] = useSearchParams();
 
+  const [searchInput, setSearchInput] = useState(
+    () => searchParams.get("search") ?? ""
+  );
   const [search, setSearch] = useState(() => searchParams.get("search") ?? "");
   const [statusFilter, setStatusFilter] = useState<TaskStatus | "">(() =>
     parseStatusParam(searchParams.get("status"))
@@ -90,6 +121,12 @@ export function TasksPage() {
   const [assigneeFilter, setAssigneeFilter] = useState<string>(
     () => searchParams.get("assignee") ?? ""
   );
+  const [creatorFilter, setCreatorFilter] = useState<string>(
+    () => searchParams.get("creator") ?? ""
+  );
+  const [labelFilter, setLabelFilter] = useState<string>(
+    () => searchParams.get("label_id") ?? ""
+  );
   const [projectFilter, setProjectFilter] = useState<string>(
     () => searchParams.get("project_id") ?? ""
   );
@@ -99,12 +136,19 @@ export function TasksPage() {
   const [dueFilter, setDueFilter] = useState<TaskDueFilter | "">(() =>
     parseDueParam(searchParams.get("due_filter"))
   );
+  const [sort, setSort] = useState<TaskSort>(() =>
+    parseSortParam(searchParams.get("sort"))
+  );
+  const [order, setOrder] = useState<TaskOrder | "">(() =>
+    parseOrderParam(searchParams.get("order"))
+  );
   const [page, setPage] = useState(1);
 
   const [tasksData, setTasksData] = useState<TaskListResponse | null>(null);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [events, setEvents] = useState<WorkspaceEvent[]>([]);
+  const [labels, setLabels] = useState<Label[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -112,6 +156,14 @@ export function TasksPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const requestSeq = useRef(0);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch(searchInput);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   useEffect(() => {
     const paramStatus = parseStatusParam(searchParams.get("status"));
@@ -133,42 +185,79 @@ export function TasksPage() {
 
   const loadWorkspaceLists = useCallback(async () => {
     if (!activeWorkspace) return;
-    const [membersRes, projectsRes, eventsRes] = await Promise.allSettled([
-      workspaceApi.listMembers(activeWorkspace.id),
-      projectApi.list({ workspace_id: activeWorkspace.id, page_size: 100 }),
-      eventApi.list({ workspace_id: activeWorkspace.id, page_size: 100 }),
-    ]);
-    setMembers(membersRes.status === "fulfilled" ? membersRes.value : []);
-    setProjects(
-      projectsRes.status === "fulfilled" ? projectsRes.value.items : []
+    const labelRequest =
+      typeof labelApi.list === "function"
+        ? labelApi.list(activeWorkspace.id)
+        : Promise.resolve({ items: [] as Label[], total: 0 });
+    const [membersRes, projectsRes, eventsRes, labelsRes] =
+      await Promise.allSettled([
+        workspaceApi.listMembers(activeWorkspace.id),
+        projectApi.list({ workspace_id: activeWorkspace.id, page_size: 100 }),
+        eventApi.list({ workspace_id: activeWorkspace.id, page_size: 100 }),
+        labelRequest,
+      ]);
+    setMembers(
+      membersRes.status === "fulfilled" && membersRes.value
+        ? membersRes.value
+        : []
     );
-    setEvents(eventsRes.status === "fulfilled" ? eventsRes.value.items : []);
+    setProjects(
+      projectsRes.status === "fulfilled" && projectsRes.value
+        ? projectsRes.value.items ?? []
+        : []
+    );
+    setEvents(
+      eventsRes.status === "fulfilled" && eventsRes.value
+        ? eventsRes.value.items ?? []
+        : []
+    );
+    setLabels(
+      labelsRes.status === "fulfilled" && labelsRes.value
+        ? labelsRes.value.items ?? []
+        : []
+    );
   }, [activeWorkspace]);
 
   const loadTasks = useCallback(async () => {
     if (!activeWorkspace) return;
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError(null);
     try {
       const assignedToMe = assigneeFilter === "me";
+      const unassigned = assigneeFilter === "unassigned";
+      const createdByMe = creatorFilter === "me";
       const response = await taskApi.list({
         workspace_id: activeWorkspace.id,
         search,
         status: statusFilter,
         priority: priorityFilter,
         assigned_to_me: assignedToMe,
-        assignee_id: !assignedToMe && assigneeFilter ? assigneeFilter : undefined,
+        unassigned,
+        assignee_id:
+          !assignedToMe && !unassigned && assigneeFilter
+            ? assigneeFilter
+            : undefined,
+        created_by_me: createdByMe,
+        created_by_id:
+          !createdByMe && creatorFilter ? creatorFilter : undefined,
+        label_id: labelFilter || undefined,
         project_id: projectFilter || undefined,
         event_id: eventFilter || undefined,
         due_filter: dueFilter,
+        timezone_offset_minutes: -new Date().getTimezoneOffset(),
+        sort,
+        order: order || undefined,
         page,
         page_size: PAGE_SIZE,
       });
+      if (seq !== requestSeq.current) return;
       setTasksData(response);
     } catch (err) {
+      if (seq !== requestSeq.current) return;
       setError(err instanceof Error ? err.message : "Failed to load tasks.");
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) setLoading(false);
     }
   }, [
     activeWorkspace,
@@ -176,9 +265,13 @@ export function TasksPage() {
     statusFilter,
     priorityFilter,
     assigneeFilter,
+    creatorFilter,
+    labelFilter,
     projectFilter,
     eventFilter,
     dueFilter,
+    sort,
+    order,
     page,
   ]);
 
@@ -195,20 +288,25 @@ export function TasksPage() {
   }, [loadTasks]);
 
   const hasActiveFilters = Boolean(
-    search.trim() ||
+    searchInput.trim() ||
       statusFilter ||
       priorityFilter ||
       assigneeFilter ||
+      creatorFilter ||
+      labelFilter ||
       projectFilter ||
       eventFilter ||
       dueFilter
   );
 
   const handleClearFilters = () => {
+    setSearchInput("");
     setSearch("");
     setStatusFilter("");
     setPriorityFilter("");
     setAssigneeFilter("");
+    setCreatorFilter("");
+    setLabelFilter("");
     setProjectFilter("");
     setEventFilter("");
     setDueFilter("");
@@ -263,6 +361,9 @@ export function TasksPage() {
   const tasks = tasksData?.items ?? [];
   const showActions = tasks.some((task) => canEditTaskDetails(task));
   const assignableFilterMembers = members.filter(
+    (member) => member.user_id !== userId && member.role !== "viewer"
+  );
+  const creatorFilterMembers = members.filter(
     (member) => member.user_id !== userId && member.role !== "viewer"
   );
 
@@ -320,9 +421,9 @@ export function TasksPage() {
               className="form-input filter-search-input"
               placeholder="Search tasks by title or description..."
               aria-label="Search tasks"
-              value={search}
+              value={searchInput}
               onChange={(e) => {
-                setSearch(e.target.value);
+                setSearchInput(e.target.value);
                 setPage(1);
               }}
             />
@@ -374,7 +475,28 @@ export function TasksPage() {
             >
               <option value="">All assignees</option>
               {role !== "viewer" && <option value="me">Assigned to me</option>}
+              <option value="unassigned">Unassigned</option>
               {assignableFilterMembers.map((member) => (
+                <option key={member.user_id} value={member.user_id}>
+                  {member.full_name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              className="form-input"
+              aria-label="Filter by creator"
+              value={creatorFilter}
+              onChange={(e) => {
+                setCreatorFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All creators</option>
+              {role !== "viewer" && (
+                <option value="me">Created by me</option>
+              )}
+              {creatorFilterMembers.map((member) => (
                 <option key={member.user_id} value={member.user_id}>
                   {member.full_name}
                 </option>
@@ -429,6 +551,53 @@ export function TasksPage() {
                   {ev.title}
                 </option>
               ))}
+            </select>
+
+            <select
+              className="form-input"
+              aria-label="Filter by label"
+              value={labelFilter}
+              onChange={(e) => {
+                setLabelFilter(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">All labels</option>
+              {labels.map((label) => (
+                <option key={label.id} value={label.id}>
+                  {label.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              className="form-input"
+              aria-label="Sort tasks by"
+              value={sort}
+              onChange={(e) => {
+                setSort(e.target.value as TaskSort);
+                setPage(1);
+              }}
+            >
+              <option value="due_date">Sort: Due date</option>
+              <option value="priority">Sort: Priority</option>
+              <option value="title">Sort: Title</option>
+              <option value="created_at">Sort: Recently created</option>
+              <option value="updated_at">Sort: Recently updated</option>
+            </select>
+
+            <select
+              className="form-input"
+              aria-label="Sort direction"
+              value={order}
+              onChange={(e) => {
+                setOrder(e.target.value as TaskOrder | "");
+                setPage(1);
+              }}
+            >
+              <option value="">Sort: Default direction</option>
+              <option value="asc">Ascending</option>
+              <option value="desc">Descending</option>
             </select>
           </div>
 
@@ -510,6 +679,8 @@ export function TasksPage() {
                     canChangeTaskStatus(task) &&
                     (task.status === "completed" ||
                       task.status === "in_progress");
+                  const checklistTotal = task.checklist_total ?? 0;
+                  const checklistDone = task.checklist_done ?? 0;
                   return (
                     <tr key={task.id}>
                       <td>
@@ -540,26 +711,34 @@ export function TasksPage() {
                               </span>
                             )}
                           </div>
-                          {(task.project || task.event) && (
-                            <div className="task-meta-row">
-                              {task.project && (
-                                <Link
-                                  to={`/app/projects/${task.project.id}`}
-                                  className="context-chip"
-                                >
-                                  Project: {task.project.name}
-                                </Link>
-                              )}
-                              {task.event && (
-                                <Link
-                                  to={`/app/events/${task.event.id}`}
-                                  className="context-chip"
-                                >
-                                  Event: {task.event.title}
-                                </Link>
-                              )}
-                            </div>
-                          )}
+                          <div className="task-meta-row">
+                            {task.project && (
+                              <Link
+                                to={`/app/projects/${task.project.id}`}
+                                className="context-chip"
+                              >
+                                Project: {task.project.name}
+                              </Link>
+                            )}
+                            {task.event && (
+                              <Link
+                                to={`/app/events/${task.event.id}`}
+                                className="context-chip"
+                              >
+                                Event: {task.event.title}
+                              </Link>
+                            )}
+                            {(task.labels ?? []).map((label) => (
+                              <span key={label.id} className="label-chip">
+                                {label.name}
+                              </span>
+                            ))}
+                            {checklistTotal > 0 && (
+                              <span className="context-chip">
+                                Checklist {checklistDone}/{checklistTotal}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
                       <td>
@@ -587,7 +766,12 @@ export function TasksPage() {
                                 .charAt(0)
                                 .toUpperCase()}
                             </span>
-                            <span>{task.assignee.full_name}</span>
+                            <span>
+                              {task.assignee.full_name}
+                              {task.assignee_is_workspace_member === false
+                                ? " (removed)"
+                                : ""}
+                            </span>
                           </span>
                         ) : (
                           <span className="text-muted-sm">Unassigned</span>

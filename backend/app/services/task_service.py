@@ -3,23 +3,31 @@ from math import ceil
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.permissions import Capability
 from app.models.event import Event
+from app.models.label import Label, TaskLabel
 from app.models.notification import NotificationType
 from app.models.project import Project
 from app.models.task import Task, TaskPriority, TaskStatus
+from app.models.task_checklist_item import TaskChecklistItem
+from app.models.task_dependency import TaskDependency
 from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember, WorkspaceRole
 from app.schemas.task import (
+    TaskChecklistItemResponse,
     TaskCreateRequest,
+    TaskDependencySummary,
     TaskDueFilter,
     TaskEventSummary,
+    TaskLabelSummary,
     TaskListResponse,
+    TaskOrder,
     TaskProjectSummary,
     TaskResponse,
+    TaskSort,
     TaskUpdateRequest,
     TaskUserSummary,
 )
@@ -42,6 +50,17 @@ ALLOWED_TASK_STATUS_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
     TaskStatus.COMPLETED: {TaskStatus.TODO},
 }
 
+INITIAL_TASK_STATUSES = frozenset({TaskStatus.TODO, TaskStatus.IN_PROGRESS})
+
+PRIORITY_SORT_VALUES: dict[str, int] = {
+    TaskPriority.LOW.value: 1,
+    TaskPriority.MEDIUM.value: 2,
+    TaskPriority.HIGH.value: 3,
+    TaskPriority.CRITICAL.value: 4,
+}
+
+MAX_LABELS_PER_TASK = 10
+
 
 def ensure_utc(dt: datetime | None) -> datetime | None:
     """Normalize datetimes returned from SQLite/Postgres to timezone-aware UTC."""
@@ -61,7 +80,116 @@ def user_summary(user: User) -> TaskUserSummary:
     )
 
 
-def serialize_task(task: Task, now_utc: datetime | None = None) -> TaskResponse:
+def _active_workspace_member_ids(
+    db: Session, workspace_id: UUID, user_ids: set[UUID]
+) -> set[UUID]:
+    """Return the subset of user_ids that are active workspace members."""
+    if not user_ids:
+        return set()
+    return set(
+        db.scalars(
+            select(WorkspaceMember.user_id)
+            .join(User, User.id == WorkspaceMember.user_id)
+            .where(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.user_id.in_(list(user_ids)),
+                User.is_active.is_(True),
+            )
+        ).all()
+    )
+
+
+def _dependency_summary(task: Task) -> TaskDependencySummary:
+    return TaskDependencySummary(
+        id=task.id,
+        workspace_id=task.workspace_id,
+        title=task.title,
+        status=task.status,
+        is_archived=task.archived_at is not None,
+    )
+
+
+def dependency_summary_map(
+    db: Session, tasks: list[Task]
+) -> dict[UUID, tuple[list[TaskDependencySummary], list[TaskDependencySummary]]]:
+    """Batch-load blocked-by and blocks lists for the given tasks."""
+    if not tasks:
+        return {}
+    task_ids = [task.id for task in tasks]
+    rows = list(
+        db.scalars(
+            select(TaskDependency).where(
+                or_(
+                    TaskDependency.task_id.in_(task_ids),
+                    TaskDependency.depends_on_task_id.in_(task_ids),
+                )
+            )
+        ).all()
+    )
+    related_ids = {row.task_id for row in rows} | {
+        row.depends_on_task_id for row in rows
+    }
+    known: dict[UUID, Task] = {task.id: task for task in tasks}
+    missing = [rid for rid in related_ids if rid not in known]
+    if missing:
+        for related in db.scalars(select(Task).where(Task.id.in_(missing))).all():
+            known[related.id] = related
+
+    result: dict[
+        UUID, tuple[list[TaskDependencySummary], list[TaskDependencySummary]]
+    ] = {tid: ([], []) for tid in task_ids}
+    for row in rows:
+        blocker = known.get(row.depends_on_task_id)
+        dependent = known.get(row.task_id)
+        if row.task_id in result and blocker is not None:
+            owner = known.get(row.task_id)
+            if owner is not None and blocker.workspace_id == owner.workspace_id:
+                result[row.task_id][0].append(_dependency_summary(blocker))
+        if row.depends_on_task_id in result and dependent is not None:
+            owner = known.get(row.depends_on_task_id)
+            if owner is not None and dependent.workspace_id == owner.workspace_id:
+                result[row.depends_on_task_id][1].append(_dependency_summary(dependent))
+    for blocked_by, blocks in result.values():
+        blocked_by.sort(key=lambda item: item.title.lower())
+        blocks.sort(key=lambda item: item.title.lower())
+    return result
+
+
+def get_dependency_lists(
+    db: Session, task: Task
+) -> tuple[list[TaskDependencySummary], list[TaskDependencySummary]]:
+    """Return (blocked_by, blocks) for one task."""
+    return dependency_summary_map(db, [task]).get(task.id, ([], []))
+
+
+def open_blockers(db: Session, task: Task) -> list[Task]:
+    """Return non-archived, incomplete tasks that block this task."""
+    return list(
+        db.scalars(
+            select(Task)
+            .join(TaskDependency, TaskDependency.depends_on_task_id == Task.id)
+            .where(
+                TaskDependency.task_id == task.id,
+                Task.workspace_id == task.workspace_id,
+                Task.archived_at.is_(None),
+                Task.status != TaskStatus.COMPLETED,
+            )
+            .order_by(Task.title.asc())
+        ).all()
+    )
+
+
+def serialize_task(
+    task: Task,
+    now_utc: datetime | None = None,
+    *,
+    db: Session | None = None,
+    assignee_is_member: bool | None = None,
+    dependency_lists: tuple[
+        list[TaskDependencySummary], list[TaskDependencySummary]
+    ]
+    | None = None,
+) -> TaskResponse:
     """Convert an ORM Task instance into a TaskResponse."""
     now = now_utc or datetime.now(UTC)
     due_utc = ensure_utc(task.due_date)
@@ -70,6 +198,38 @@ def serialize_task(task: Task, now_utc: datetime | None = None) -> TaskResponse:
         and due_utc < now
         and task.status != TaskStatus.COMPLETED
     )
+
+    if assignee_is_member is None and task.assignee is not None and db is not None:
+        assignee_is_member = task.assignee.id in _active_workspace_member_ids(
+            db, task.workspace_id, {task.assignee.id}
+        )
+    if dependency_lists is None and db is not None:
+        dependency_lists = get_dependency_lists(db, task)
+    blocked_by, blocks = dependency_lists or ([], [])
+
+    labels = [
+        TaskLabelSummary(
+            id=link.label.id, name=link.label.name, color=link.label.color
+        )
+        for link in sorted(
+            (link for link in task.label_links if link.label is not None),
+            key=lambda link: link.label.name.lower(),
+        )
+    ]
+    checklist_items = [
+        TaskChecklistItemResponse(
+            id=item.id,
+            task_id=item.task_id,
+            title=item.title,
+            is_done=item.is_done,
+            position=item.position,
+            created_by_id=item.created_by_id,
+            created_at=ensure_utc(item.created_at) or now,
+            updated_at=ensure_utc(item.updated_at) or now,
+        )
+        for item in task.checklist_items
+    ]
+
     return TaskResponse(
         id=task.id,
         workspace_id=task.workspace_id,
@@ -79,6 +239,9 @@ def serialize_task(task: Task, now_utc: datetime | None = None) -> TaskResponse:
         priority=task.priority,
         due_date=due_utc,
         assignee=user_summary(task.assignee) if task.assignee is not None else None,
+        assignee_is_workspace_member=(
+            assignee_is_member if task.assignee is not None else None
+        ),
         project=(
             TaskProjectSummary(id=task.project.id, name=task.project.name)
             if task.project is not None
@@ -90,6 +253,13 @@ def serialize_task(task: Task, now_utc: datetime | None = None) -> TaskResponse:
             else None
         ),
         created_by=user_summary(task.created_by),
+        labels=labels,
+        checklist_items=checklist_items,
+        checklist_total=len(checklist_items),
+        checklist_done=sum(1 for item in checklist_items if item.is_done),
+        blocked_by=blocked_by,
+        blocks=blocks,
+        comment_count=len(task.comments),
         is_overdue=is_overdue,
         is_archived=task.archived_at is not None,
         archived_at=ensure_utc(task.archived_at),
@@ -147,6 +317,34 @@ def validate_assignee(db: Session, workspace_id: UUID, user_id: UUID) -> None:
         )
 
 
+def validate_labels(
+    db: Session, workspace_id: UUID, label_ids: list[UUID]
+) -> list[Label]:
+    """Validate workspace labels for attachment to a task."""
+    unique_ids = list(dict.fromkeys(label_ids))
+    if len(unique_ids) > MAX_LABELS_PER_TASK:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"A task can have at most {MAX_LABELS_PER_TASK} labels.",
+        )
+    if not unique_ids:
+        return []
+    labels = list(
+        db.scalars(
+            select(Label).where(
+                Label.workspace_id == workspace_id, Label.id.in_(unique_ids)
+            )
+        ).all()
+    )
+    if len(labels) != len(unique_ids):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Labels must belong to the active workspace.",
+        )
+    by_id = {label.id: label for label in labels}
+    return [by_id[label_id] for label_id in unique_ids]
+
+
 def validate_project_and_event(
     db: Session,
     workspace_id: UUID,
@@ -187,6 +385,9 @@ def task_load_options():
         selectinload(Task.created_by),
         selectinload(Task.project),
         selectinload(Task.event),
+        selectinload(Task.label_links).selectinload(TaskLabel.label),
+        selectinload(Task.checklist_items),
+        selectinload(Task.comments),
     )
 
 
@@ -224,6 +425,67 @@ def _load_task_for_user_or_404(
     return task
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _sort_clauses(
+    sort: TaskSort, order: TaskOrder | None
+) -> list:
+    default_orders: dict[str, TaskOrder] = {
+        "due_date": "asc",
+        "priority": "desc",
+        "title": "asc",
+        "created_at": "desc",
+        "updated_at": "desc",
+    }
+    direction = order or default_orders[sort]
+    priority_expr = case(
+        PRIORITY_SORT_VALUES,
+        value=func.lower(Task.priority),
+        else_=0,
+    )
+    if sort == "due_date":
+        due_clause = Task.due_date.asc() if direction == "asc" else Task.due_date.desc()
+        return [
+            Task.due_date.is_(None),
+            due_clause,
+            Task.created_at.desc(),
+            Task.id.asc(),
+        ]
+    if sort == "priority":
+        priority_clause = (
+            priority_expr.desc() if direction == "desc" else priority_expr.asc()
+        )
+        return [
+            priority_clause,
+            Task.due_date.is_(None),
+            Task.due_date.asc(),
+            Task.created_at.desc(),
+            Task.id.asc(),
+        ]
+    if sort == "title":
+        title_clause = (
+            func.lower(Task.title).asc()
+            if direction == "asc"
+            else func.lower(Task.title).desc()
+        )
+        return [title_clause, Task.id.asc()]
+    if sort == "created_at":
+        clause = (
+            Task.created_at.asc()
+            if direction == "asc"
+            else Task.created_at.desc()
+        )
+        return [clause, Task.id.asc()]
+    clause = (
+        Task.updated_at.asc()
+        if direction == "asc"
+        else Task.updated_at.desc()
+    )
+    return [clause, Task.id.asc()]
+
+
 def list_tasks(
     db: Session,
     workspace_id: UUID,
@@ -234,9 +496,16 @@ def list_tasks(
     priority_filter: TaskPriority | None = None,
     assignee_id: UUID | None = None,
     assigned_to_me: bool = False,
+    unassigned: bool = False,
+    created_by_id: UUID | None = None,
+    created_by_me: bool = False,
+    label_id: UUID | None = None,
     project_id: UUID | None = None,
     event_id: UUID | None = None,
     due_filter: TaskDueFilter | None = None,
+    timezone_offset_minutes: int | None = None,
+    sort: TaskSort = "due_date",
+    order: TaskOrder | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> TaskListResponse:
@@ -245,9 +514,12 @@ def list_tasks(
     conditions = [Task.workspace_id == workspace_id, Task.archived_at.is_(None)]
 
     if search and search.strip():
-        pattern = f"%{search.strip()}%"
+        pattern = f"%{_escape_like(search.strip())}%"
         conditions.append(
-            or_(Task.title.ilike(pattern), Task.description.ilike(pattern))
+            or_(
+                Task.title.ilike(pattern, escape="\\"),
+                Task.description.ilike(pattern, escape="\\"),
+            )
         )
 
     if status_filter is not None:
@@ -256,10 +528,34 @@ def list_tasks(
     if priority_filter is not None:
         conditions.append(Task.priority == priority_filter)
 
-    if assigned_to_me:
+    if unassigned:
+        conditions.append(Task.assignee_id.is_(None))
+    elif assigned_to_me:
         conditions.append(Task.assignee_id == current_user.id)
     elif assignee_id is not None:
         conditions.append(Task.assignee_id == assignee_id)
+
+    if created_by_me:
+        conditions.append(Task.created_by_id == current_user.id)
+    elif created_by_id is not None:
+        conditions.append(Task.created_by_id == created_by_id)
+
+    if label_id is not None:
+        label = db.scalar(
+            select(Label).where(
+                Label.id == label_id, Label.workspace_id == workspace_id
+            )
+        )
+        if label is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Label must belong to the active workspace.",
+            )
+        conditions.append(
+            Task.id.in_(
+                select(TaskLabel.task_id).where(TaskLabel.label_id == label_id)
+            )
+        )
 
     if project_id is not None:
         conditions.append(Task.project_id == project_id)
@@ -276,13 +572,18 @@ def list_tasks(
             ]
         )
     elif due_filter == "today":
-        day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
+        offset = timedelta(minutes=timezone_offset_minutes or 0)
+        local_now = now_utc + offset
+        day_start = local_now.replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ) - offset
         day_end = day_start + timedelta(days=1)
         conditions.extend(
             [
                 Task.due_date.is_not(None),
                 Task.due_date >= day_start,
                 Task.due_date < day_end,
+                Task.status != TaskStatus.COMPLETED,
             ]
         )
     elif due_filter == "upcoming":
@@ -299,22 +600,47 @@ def list_tasks(
     total = db.scalar(select(func.count(Task.id)).where(*conditions)) or 0
     total_pages = max(1, ceil(total / page_size)) if total > 0 else 1
 
-    rows = db.scalars(
-        select(Task)
-        .options(*task_load_options())
-        .where(*conditions)
-        .order_by(Task.due_date.is_(None), Task.due_date.asc(), Task.created_at.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    ).all()
+    rows = list(
+        db.scalars(
+            select(Task)
+            .options(*task_load_options())
+            .where(*conditions)
+            .order_by(*_sort_clauses(sort, order))
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+    )
+    assignee_ids = {task.assignee_id for task in rows if task.assignee_id}
+    member_ids = _active_workspace_member_ids(db, workspace_id, assignee_ids)
+    deps_map = dependency_summary_map(db, rows)
 
     return TaskListResponse(
-        items=[serialize_task(task, now_utc) for task in rows],
+        items=[
+            serialize_task(
+                task,
+                now_utc,
+                assignee_is_member=(
+                    task.assignee_id in member_ids
+                    if task.assignee_id is not None
+                    else None
+                ),
+                dependency_lists=deps_map.get(task.id, ([], [])),
+            )
+            for task in rows
+        ],
         total=total,
         page=page,
         page_size=page_size,
         total_pages=total_pages,
     )
+
+
+def _task_people_ids(task: Task) -> list[UUID]:
+    ids: list[UUID] = []
+    if task.assignee_id is not None:
+        ids.append(task.assignee_id)
+    ids.append(task.created_by_id)
+    return ids
 
 
 def create_task(
@@ -324,11 +650,25 @@ def create_task(
     ensure_workspace_capability(
         db, payload.workspace_id, current_user.id, Capability.TASK_CREATE
     )
+    if payload.status == TaskStatus.COMPLETED:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                "New tasks cannot be created as completed. Move the task to "
+                "In Progress and complete it through a status transition."
+            ),
+        )
+    if payload.status not in INITIAL_TASK_STATUSES | {TaskStatus.BLOCKED}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid initial task status.",
+        )
     if payload.assignee_id is not None:
         validate_assignee(db, payload.workspace_id, payload.assignee_id)
     validate_project_and_event(
         db, payload.workspace_id, payload.project_id, payload.event_id
     )
+    labels = validate_labels(db, payload.workspace_id, payload.label_ids)
 
     task = Task(
         workspace_id=payload.workspace_id,
@@ -344,6 +684,14 @@ def create_task(
     )
     db.add(task)
     db.flush()
+    for label in labels:
+        db.add(
+            TaskLabel(
+                task_id=task.id,
+                label_id=label.id,
+                created_by_id=current_user.id,
+            )
+        )
     record_audit(
         db,
         workspace_id=payload.workspace_id,
@@ -353,6 +701,18 @@ def create_task(
         entity_id=str(task.id),
         summary=f'Created task "{task.title}"',
     )
+    if labels:
+        label_names = ", ".join(sorted(label.name for label in labels))
+        record_audit(
+            db,
+            workspace_id=payload.workspace_id,
+            actor_id=current_user.id,
+            action="task.labels_changed",
+            entity_type="task",
+            entity_id=str(task.id),
+            summary=f'Added labels to task "{task.title}"',
+            details=f"Added: {label_names}",
+        )
     if payload.assignee_id is not None:
         assignee = db.get(User, payload.assignee_id)
         assignee_name = assignee.full_name if assignee is not None else "a member"
@@ -374,7 +734,7 @@ def create_task(
             user_ids=[payload.assignee_id],
             notification_type=NotificationType.TASK_ASSIGNED,
             title=f"Task assigned: {payload.title}",
-            message=f"{current_user.full_name} assigned you to \"{payload.title}\".",
+            message=f'{current_user.full_name} assigned you to "{payload.title}".',
             related_entity_type="task",
             related_entity_id=str(task.id),
             exclude_user_ids=[current_user.id],
@@ -415,7 +775,7 @@ def create_task(
             idempotency_key=f"task-assigned:{loaded.id}:{loaded.assignee.id}",
         )
 
-    return serialize_task(loaded)
+    return serialize_task(loaded, db=db)
 
 
 def get_task(db: Session, task_id: UUID, current_user: User) -> TaskResponse:
@@ -427,7 +787,7 @@ def get_task(db: Session, task_id: UUID, current_user: User) -> TaskResponse:
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Task not found.",
         )
-    return serialize_task(task)
+    return serialize_task(task, db=db)
 
 
 def update_task(
@@ -482,6 +842,7 @@ def update_task(
         "due_date",
         "project_id",
         "event_id",
+        "label_ids",
     }
     if "status" in fields and not can_change_status:
         raise HTTPException(
@@ -526,6 +887,17 @@ def update_task(
                         f"to {payload.status.value}."
                     ),
                 )
+            if payload.status == TaskStatus.COMPLETED:
+                blockers = open_blockers(db, task)
+                if blockers:
+                    titles = ", ".join(f'"{item.title}"' for item in blockers)
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            "Task cannot be completed while blocking tasks are "
+                            f"incomplete: {titles}."
+                        ),
+                    )
             task.status = payload.status
 
     if "priority" in fields:
@@ -540,7 +912,10 @@ def update_task(
         task.due_date = payload.due_date
 
     if "assignee_id" in fields:
-        if payload.assignee_id is not None:
+        if (
+            payload.assignee_id is not None
+            and payload.assignee_id != previous_assignee_id
+        ):
             validate_assignee(db, task.workspace_id, payload.assignee_id)
         task.assignee_id = payload.assignee_id
 
@@ -553,6 +928,35 @@ def update_task(
         if payload.event_id != previous_event_id:
             validate_project_and_event(db, task.workspace_id, None, payload.event_id)
         task.event_id = payload.event_id
+
+    added_labels: list[str] = []
+    removed_labels: list[str] = []
+    if "label_ids" in fields:
+        if payload.label_ids is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Task labels cannot be null.",
+            )
+        desired = validate_labels(db, task.workspace_id, payload.label_ids)
+        current_links = {link.label_id: link for link in task.label_links}
+        desired_ids = {label.id for label in desired}
+        for label in desired:
+            if label.id not in current_links:
+                db.add(
+                    TaskLabel(
+                        task_id=task.id,
+                        label_id=label.id,
+                        created_by_id=current_user.id,
+                    )
+                )
+                added_labels.append(label.name)
+        for label_id, link in current_links.items():
+            if label_id not in desired_ids:
+                if link.label is not None:
+                    removed_labels.append(link.label.name)
+                task.label_links.remove(link)
+        added_labels.sort()
+        removed_labels.sort()
 
     if (
         "assignee_id" in fields
@@ -572,9 +976,9 @@ def update_task(
                 else f"Task assigned: {task.title}"
             ),
             message=(
-                f"{current_user.full_name} reassigned you to \"{task.title}\"."
+                f'{current_user.full_name} reassigned you to "{task.title}".'
                 if is_reassignment
-                else f"{current_user.full_name} assigned you to \"{task.title}\"."
+                else f'{current_user.full_name} assigned you to "{task.title}".'
             ),
             related_entity_type="task",
             related_entity_id=str(task.id),
@@ -582,21 +986,84 @@ def update_task(
             dedupe_key_prefix=f"task-assigned:{task.id}:{state_key}",
         )
 
-    if (
+    status_changed = task.status != previous_status
+    became_completed = (
         previous_status != TaskStatus.COMPLETED
         and task.status == TaskStatus.COMPLETED
-    ):
+    )
+    became_reopened = (
+        previous_status == TaskStatus.COMPLETED
+        and task.status == TaskStatus.TODO
+    )
+
+    if became_completed:
         notify_users(
             db,
             workspace_id=task.workspace_id,
             user_ids=[task.created_by_id, task.assignee_id or task.created_by_id],
             notification_type=NotificationType.TASK_COMPLETED,
             title=f"Task completed: {task.title}",
-            message=f"{current_user.full_name} completed \"{task.title}\".",
+            message=f'{current_user.full_name} completed "{task.title}".',
             related_entity_type="task",
             related_entity_id=str(task.id),
             exclude_user_ids=[current_user.id],
             dedupe_key_prefix=f"task-completed:{task.id}:{state_key}",
+        )
+    elif became_reopened:
+        notify_users(
+            db,
+            workspace_id=task.workspace_id,
+            user_ids=[task.created_by_id, task.assignee_id or task.created_by_id],
+            notification_type=NotificationType.TASK_REOPENED,
+            title=f"Task reopened: {task.title}",
+            message=f'{current_user.full_name} reopened "{task.title}".',
+            related_entity_type="task",
+            related_entity_id=str(task.id),
+            exclude_user_ids=[current_user.id],
+            dedupe_key_prefix=f"task-reopened:{task.id}:{state_key}",
+        )
+
+    if task.priority != previous_priority:
+        notify_users(
+            db,
+            workspace_id=task.workspace_id,
+            user_ids=[task.created_by_id, task.assignee_id or task.created_by_id],
+            notification_type=NotificationType.TASK_PRIORITY_CHANGED,
+            title=f"Priority changed: {task.title}",
+            message=(
+                f"{current_user.full_name} changed priority of "
+                f'"{task.title}" from {previous_priority.value} to '
+                f"{task.priority.value}."
+            ),
+            related_entity_type="task",
+            related_entity_id=str(task.id),
+            exclude_user_ids=[current_user.id],
+            dedupe_key_prefix=f"task-priority:{task.id}:{state_key}",
+        )
+
+    if ensure_utc(task.due_date) != previous_due_date:
+        notify_users(
+            db,
+            workspace_id=task.workspace_id,
+            user_ids=[task.created_by_id, task.assignee_id or task.created_by_id],
+            notification_type=NotificationType.TASK_DUE_DATE_CHANGED,
+            title=f"Due date changed: {task.title}",
+            message=(
+                f"{current_user.full_name} changed the due date of "
+                f'"{task.title}".'
+            ),
+            related_entity_type="task",
+            related_entity_id=str(task.id),
+            exclude_user_ids=[current_user.id],
+            dedupe_key_prefix=f"task-due-date:{task.id}:{state_key}",
+        )
+
+    if became_completed:
+        _notify_dependents_on_completion(
+            db,
+            task=task,
+            actor=current_user,
+            state_key=state_key,
         )
 
     changed_details: list[str] = []
@@ -604,10 +1071,6 @@ def update_task(
         changed_details.append("title")
     if task.description != previous_description:
         changed_details.append("description")
-    if task.priority != previous_priority:
-        changed_details.append("priority")
-    if ensure_utc(task.due_date) != previous_due_date:
-        changed_details.append("due date")
     if task.project_id != previous_project_id:
         changed_details.append("project")
     if task.event_id != previous_event_id:
@@ -623,7 +1086,51 @@ def update_task(
             summary=f'Updated task "{task.title}"',
             details=", ".join(changed_details),
         )
-    if task.status != previous_status:
+    if task.priority != previous_priority:
+        record_audit(
+            db,
+            workspace_id=task.workspace_id,
+            actor_id=current_user.id,
+            action="task.priority_changed",
+            entity_type="task",
+            entity_id=str(task.id),
+            summary=(
+                f'Changed task "{task.title}" priority from '
+                f"{previous_priority.value} to {task.priority.value}"
+            ),
+            details=f"Priority: {previous_priority.value} -> {task.priority.value}",
+        )
+    if ensure_utc(task.due_date) != previous_due_date:
+        old_due = previous_due_date.isoformat() if previous_due_date else "None"
+        new_due_obj = ensure_utc(task.due_date)
+        new_due = new_due_obj.isoformat() if new_due_obj else "None"
+        record_audit(
+            db,
+            workspace_id=task.workspace_id,
+            actor_id=current_user.id,
+            action="task.due_date_changed",
+            entity_type="task",
+            entity_id=str(task.id),
+            summary=f'Changed task "{task.title}" due date',
+            details=f"Due date: {old_due} -> {new_due}",
+        )
+    if added_labels or removed_labels:
+        parts: list[str] = []
+        if added_labels:
+            parts.append(f"Added: {', '.join(added_labels)}")
+        if removed_labels:
+            parts.append(f"Removed: {', '.join(removed_labels)}")
+        record_audit(
+            db,
+            workspace_id=task.workspace_id,
+            actor_id=current_user.id,
+            action="task.labels_changed",
+            entity_type="task",
+            entity_id=str(task.id),
+            summary=f'Changed labels for task "{task.title}"',
+            details="; ".join(parts),
+        )
+    if status_changed:
         if task.status == TaskStatus.COMPLETED:
             status_action = "task.completed"
             status_summary = f'Completed task "{task.title}"'
@@ -743,10 +1250,7 @@ def update_task(
             ),
         )
 
-    if (
-        previous_status != TaskStatus.COMPLETED
-        and refreshed.status == TaskStatus.COMPLETED
-    ):
+    if became_completed:
         recipients: dict[UUID, User] = {}
         for candidate in (refreshed.created_by, refreshed.assignee):
             if (
@@ -786,7 +1290,66 @@ def update_task(
                 ),
             )
 
-    return serialize_task(refreshed)
+    return serialize_task(refreshed, db=db)
+
+
+def _notify_dependents_on_completion(
+    db: Session,
+    *,
+    task: Task,
+    actor: User,
+    state_key: str,
+) -> None:
+    """Notify assignees/creators of tasks that depend on a completed task."""
+    dependent_ids = list(
+        db.scalars(
+            select(TaskDependency.task_id).where(
+                TaskDependency.depends_on_task_id == task.id
+            )
+        ).all()
+    )
+    if not dependent_ids:
+        return
+    dependents = list(
+        db.scalars(
+            select(Task)
+            .options(selectinload(Task.assignee), selectinload(Task.created_by))
+            .where(
+                Task.id.in_(dependent_ids),
+                Task.workspace_id == task.workspace_id,
+                Task.archived_at.is_(None),
+                Task.status != TaskStatus.COMPLETED,
+            )
+        ).all()
+    )
+    for dependent in dependents:
+        remaining = open_blockers(db, dependent)
+        if remaining:
+            title = f"Dependency completed: {dependent.title}"
+            message = (
+                f'{actor.full_name} completed "{task.title}", which '
+                f'"{dependent.title}" depends on.'
+            )
+        else:
+            title = f"Task unblocked: {dependent.title}"
+            message = (
+                f'{actor.full_name} completed "{task.title}". '
+                f'"{dependent.title}" is now unblocked.'
+            )
+        notify_users(
+            db,
+            workspace_id=task.workspace_id,
+            user_ids=_task_people_ids(dependent),
+            notification_type=NotificationType.TASK_DEPENDENCY_COMPLETED,
+            title=title,
+            message=message,
+            related_entity_type="task",
+            related_entity_id=str(dependent.id),
+            exclude_user_ids=[actor.id],
+            dedupe_key_prefix=(
+                f"task-dependency-completed:{task.id}:{dependent.id}:{state_key}"
+            ),
+        )
 
 
 def delete_task(db: Session, task_id: UUID, current_user: User) -> None:

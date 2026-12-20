@@ -22,6 +22,8 @@ def get_audit_logs(
     actor_id: UUID | None = Query(default=None),
     from_date: date | None = Query(default=None),
     to_date: date | None = Query(default=None),
+    entity_type: str | None = Query(default=None),
+    entity_id: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AuditLogListResponse:
@@ -36,4 +38,6 @@ def get_audit_logs(
         actor_id=actor_id,
         from_date=from_date,
         to_date=to_date,
+        entity_type=entity_type,
+        entity_id=entity_id,
     )

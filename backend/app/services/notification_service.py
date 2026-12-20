@@ -24,6 +24,12 @@ TASK_NOTIFICATION_TYPES = frozenset(
         NotificationType.TASK_COMPLETED,
         NotificationType.TASK_DUE_SOON,
         NotificationType.TASK_OVERDUE,
+        NotificationType.TASK_REOPENED,
+        NotificationType.TASK_PRIORITY_CHANGED,
+        NotificationType.TASK_DUE_DATE_CHANGED,
+        NotificationType.TASK_COMMENT_ADDED,
+        NotificationType.TASK_DEPENDENCY_COMPLETED,
+        NotificationType.TASK_CHECKLIST_UPDATED,
     }
 )
 

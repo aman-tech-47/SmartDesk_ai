@@ -297,8 +297,19 @@ def test_task_filters_pagination_and_dashboard_summary(
     ]
 
     for item in tasks_to_create:
-        res = client.post("/api/v1/tasks", json=item, headers=owner_headers)
+        payload = dict(item)
+        mark_completed = payload.get("status") == "completed"
+        if mark_completed:
+            payload["status"] = "in_progress"
+        res = client.post("/api/v1/tasks", json=payload, headers=owner_headers)
         assert res.status_code == 201
+        if mark_completed:
+            completed_res = client.patch(
+                f"/api/v1/tasks/{res.json()['id']}",
+                json={"status": "completed"},
+                headers=owner_headers,
+            )
+            assert completed_res.status_code == 200
 
     # Search filter
     search_res = client.get(

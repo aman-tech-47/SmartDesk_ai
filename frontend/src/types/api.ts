@@ -2,8 +2,15 @@ export type WorkspaceRole = "owner" | "admin" | "member" | "viewer";
 export type AssignableWorkspaceRole = Exclude<WorkspaceRole, "owner">;
 
 export type TaskStatus = "todo" | "in_progress" | "blocked" | "completed";
-export type TaskPriority = "low" | "medium" | "high";
+export type TaskPriority = "low" | "medium" | "high" | "critical";
 export type TaskDueFilter = "overdue" | "today" | "upcoming" | "no_due_date";
+export type TaskSort =
+  | "due_date"
+  | "priority"
+  | "title"
+  | "created_at"
+  | "updated_at";
+export type TaskOrder = "asc" | "desc";
 
 export type ProjectStatus = "planned" | "active" | "completed" | "archived";
 export type EventTimeFilter = "all" | "upcoming" | "past";
@@ -73,6 +80,69 @@ export interface TaskEventSummary {
   title: string;
 }
 
+export interface TaskLabelSummary {
+  id: string;
+  name: string;
+  color?: string | null;
+}
+
+export interface TaskChecklistItem {
+  id: string;
+  task_id: string;
+  title: string;
+  is_done: boolean;
+  position: number;
+  created_by_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskDependencySummary {
+  id: string;
+  workspace_id: string;
+  title: string;
+  status: TaskStatus;
+  is_archived: boolean;
+}
+
+export interface TaskComment {
+  id: string;
+  workspace_id: string;
+  task_id: string;
+  body: string;
+  author: TaskUserSummary;
+  created_at: string;
+  updated_at: string;
+  edited_at: string | null;
+}
+
+export interface TaskCommentListResponse {
+  items: TaskComment[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface TaskDependencyListResponse {
+  blocked_by: TaskDependencySummary[];
+  blocks: TaskDependencySummary[];
+}
+
+export interface Label {
+  id: string;
+  workspace_id: string;
+  name: string;
+  color: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LabelListResponse {
+  items: Label[];
+  total: number;
+}
+
 export interface Task {
   id: string;
   workspace_id: string;
@@ -82,9 +152,17 @@ export interface Task {
   priority: TaskPriority;
   due_date: string | null;
   assignee: TaskUserSummary | null;
+  assignee_is_workspace_member?: boolean | null;
   project: TaskProjectSummary | null;
   event: TaskEventSummary | null;
   created_by: TaskUserSummary;
+  labels?: TaskLabelSummary[];
+  checklist_items?: TaskChecklistItem[];
+  checklist_total?: number;
+  checklist_done?: number;
+  blocked_by?: TaskDependencySummary[];
+  blocks?: TaskDependencySummary[];
+  comment_count?: number;
   is_overdue: boolean;
   is_archived: boolean;
   archived_at: string | null;
@@ -110,6 +188,7 @@ export interface TaskCreatePayload {
   assignee_id?: string | null;
   project_id?: string | null;
   event_id?: string | null;
+  label_ids?: string[];
 }
 
 export interface TaskUpdatePayload {
@@ -121,6 +200,7 @@ export interface TaskUpdatePayload {
   assignee_id?: string | null;
   project_id?: string | null;
   event_id?: string | null;
+  label_ids?: string[];
 }
 
 export interface TaskQueryParams {
@@ -130,9 +210,16 @@ export interface TaskQueryParams {
   priority?: TaskPriority | "";
   assignee_id?: string;
   assigned_to_me?: boolean;
+  unassigned?: boolean;
+  created_by_id?: string;
+  created_by_me?: boolean;
+  label_id?: string;
   project_id?: string;
   event_id?: string;
   due_filter?: TaskDueFilter | "";
+  timezone_offset_minutes?: number;
+  sort?: TaskSort;
+  order?: TaskOrder | "";
   page?: number;
   page_size?: number;
 }
@@ -396,6 +483,12 @@ export type NotificationType =
   | "task_completed"
   | "task_due_soon"
   | "task_overdue"
+  | "task_reopened"
+  | "task_priority_changed"
+  | "task_due_date_changed"
+  | "task_comment_added"
+  | "task_dependency_completed"
+  | "task_checklist_updated"
   | "workspace_invite"
   | "workspace_invite_accepted"
   | "workspace_member_joined"
@@ -492,6 +585,8 @@ export interface AuditLogQueryParams {
   actor_id?: string;
   from_date?: string;
   to_date?: string;
+  entity_type?: string;
+  entity_id?: string;
 }
 
 export interface AuditLogListResponse {

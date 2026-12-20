@@ -1163,6 +1163,11 @@ button {
   color: var(--danger);
 }
 
+.badge-priority-critical {
+  background: var(--danger);
+  color: #fff;
+}
+
 .badge-overdue {
   background: var(--danger-soft);
   color: var(--danger);
@@ -2465,7 +2470,8 @@ textarea.form-input {
 .badge-status-completed::before,
 .badge-priority-low::before,
 .badge-priority-medium::before,
-.badge-priority-high::before {
+.badge-priority-high::before,
+.badge-priority-critical::before {
   content: "";
   width: 6px;
   height: 6px;
@@ -3875,5 +3881,157 @@ textarea.form-input {
   .my-work-tab {
     flex: 1 1 auto;
     justify-content: center;
+  }
+}
+
+/* Phase 7 task collaboration styles */
+.label-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.label-checkbox-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.label-checkbox-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+}
+
+.label-manager {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.label-manager-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.label-manager-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.8rem;
+}
+
+.task-section-card {
+  margin-top: 16px;
+}
+
+.inline-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.inline-form .form-input {
+  flex: 1 1 220px;
+}
+
+.checklist-list,
+.dependency-list,
+.comment-list,
+.history-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.checklist-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.checklist-item label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dependency-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.dependency-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.subheading {
+  font-size: 0.85rem;
+  margin: 0 0 4px;
+  color: var(--text-muted);
+}
+
+.comment-item,
+.history-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.comment-meta,
+.history-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 0.85rem;
+}
+
+.comment-body {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.comment-form,
+.comment-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.field-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.78rem;
+}
+
+@media (max-width: 640px) {
+  .dependency-columns {
+    grid-template-columns: 1fr;
   }
 }
