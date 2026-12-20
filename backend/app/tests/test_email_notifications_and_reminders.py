@@ -405,11 +405,18 @@ def test_email_preferences_and_scheduled_reminders_deduplication(
             "workspace_id": ws_id,
             "title": "Already Done",
             "assignee_id": assignee["user"]["id"],
-            "status": "completed",
+            "status": "in_progress",
             "due_date": (base_now + timedelta(minutes=20)).isoformat(),
         },
         headers=_headers(owner["access_token"]),
     ).json()
+    completed_res = client.patch(
+        f"/api/v1/tasks/{completed_task['id']}",
+        json={"status": "completed"},
+        headers=_headers(owner["access_token"]),
+    )
+    assert completed_res.status_code == 200
+    completed_task = completed_res.json()
     assert completed_task["status"] == "completed"
 
     proj_due_tomorrow = (base_now + timedelta(days=1)).date().isoformat()

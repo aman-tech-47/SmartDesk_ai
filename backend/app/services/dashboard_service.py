@@ -129,13 +129,13 @@ def _build_my_work(
     )
 
     return DashboardMyWorkResponse(
-        assigned=[serialize_task(task, now_utc) for task in assigned],
-        created=[serialize_task(task, now_utc) for task in created],
+        assigned=[serialize_task(task, now_utc, db=db) for task in assigned],
+        created=[serialize_task(task, now_utc, db=db) for task in created],
         recently_completed=[
-            serialize_task(task, now_utc) for task in recently_completed
+            serialize_task(task, now_utc, db=db) for task in recently_completed
         ],
-        overdue=[serialize_task(task, now_utc) for task in overdue],
-        due_soon=[serialize_task(task, now_utc) for task in due_soon],
+        overdue=[serialize_task(task, now_utc, db=db) for task in overdue],
+        due_soon=[serialize_task(task, now_utc, db=db) for task in due_soon],
     )
 
 
@@ -308,8 +308,12 @@ def get_dashboard_summary(
             upcoming_events=upcoming_event_count,
         ),
         my_work=my_work,
-        upcoming_deadlines=[serialize_task(task, now_utc) for task in upcoming_rows],
-        overdue_deadlines=[serialize_task(task, now_utc) for task in overdue_rows],
+        upcoming_deadlines=[
+            serialize_task(task, now_utc, db=db) for task in upcoming_rows
+        ],
+        overdue_deadlines=[
+            serialize_task(task, now_utc, db=db) for task in overdue_rows
+        ],
         active_projects=[
             serialize_project(project, project_stats)
             for project in active_projects_rows

@@ -9,10 +9,14 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models.audit_log import AuditLog
 from app.models.event import Event, EventParticipant
+from app.models.label import Label, TaskLabel
 from app.models.note import Note
 from app.models.notification import Notification, NotificationType
 from app.models.project import Project, ProjectMember
 from app.models.task import Task
+from app.models.task_checklist_item import TaskChecklistItem
+from app.models.task_comment import TaskComment
+from app.models.task_dependency import TaskDependency
 from app.models.user import User
 from app.core.permissions import (
     ASSIGNABLE_ROLES,
@@ -1066,6 +1070,12 @@ def delete_workspace(db: Session, membership: WorkspaceMember) -> None:
     db.execute(delete(Notification).where(Notification.workspace_id == ws_id))
     db.execute(delete(WorkspaceInvitation).where(WorkspaceInvitation.workspace_id == ws_id))
     db.execute(delete(Note).where(Note.workspace_id == ws_id))
+    task_ids = select(Task.id).where(Task.workspace_id == ws_id)
+    db.execute(delete(TaskLabel).where(TaskLabel.task_id.in_(task_ids)))
+    db.execute(delete(TaskChecklistItem).where(TaskChecklistItem.task_id.in_(task_ids)))
+    db.execute(delete(TaskDependency).where(TaskDependency.task_id.in_(task_ids)))
+    db.execute(delete(TaskComment).where(TaskComment.workspace_id == ws_id))
+    db.execute(delete(Label).where(Label.workspace_id == ws_id))
     db.execute(delete(Task).where(Task.workspace_id == ws_id))
     db.execute(delete(EventParticipant).where(EventParticipant.event_id.in_(event_ids)))
     db.execute(delete(Event).where(Event.workspace_id == ws_id))

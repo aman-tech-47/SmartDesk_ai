@@ -25,6 +25,7 @@ const CATEGORY_BY_ENTITY_TYPE: Record<string, ActivityCategory> = {
   workspace: "workspace",
   user: "workspace",
   workspace_invite: "workspace",
+  label: "task",
 };
 
 const ACTION_LABELS: Record<string, string> = {
@@ -36,6 +37,18 @@ const ACTION_LABELS: Record<string, string> = {
   status_changed: "Status changed",
   completed: "Completed",
   reopened: "Reopened",
+  priority_changed: "Priority changed",
+  due_date_changed: "Due date changed",
+  labels_changed: "Labels changed",
+  dependency_added: "Dependency added",
+  dependency_removed: "Dependency removed",
+  checklist_item_added: "Checklist item added",
+  checklist_item_updated: "Checklist item updated",
+  checklist_item_toggled: "Checklist item toggled",
+  checklist_item_removed: "Checklist item removed",
+  comment_created: "Comment added",
+  comment_updated: "Comment edited",
+  comment_deleted: "Comment deleted",
   deleted: "Deleted",
   archived: "Archived",
   restored: "Restored",

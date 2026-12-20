@@ -380,7 +380,7 @@ def get_event_detail(
     base = serialize_event(event, stats_map, now_utc)
     return EventDetailResponse(
         **base.model_dump(),
-        tasks=[serialize_task(task, now_utc) for task in tasks],
+        tasks=[serialize_task(task, now_utc, db=db) for task in tasks],
     )
 
 

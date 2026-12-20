@@ -7,10 +7,12 @@ import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { Modal } from "../../components/ui/Modal";
 import { ApiError } from "../../services/apiClient";
 import { eventApi } from "../../services/eventApi";
+import { labelApi } from "../../services/labelApi";
 import { projectApi } from "../../services/projectApi";
 import { taskApi } from "../../services/taskApi";
 import { workspaceApi } from "../../services/workspaceApi";
 import type {
+  Label,
   Project,
   Task,
   TaskPriority,
@@ -66,7 +68,9 @@ export function TaskFormModal({
   const [assigneeId, setAssigneeId] = useState("");
   const [projectId, setProjectId] = useState("");
   const [eventId, setEventId] = useState("");
+  const [labelIds, setLabelIds] = useState<string[]>([]);
 
+  const [labels, setLabels] = useState<Label[]>([]);
   const [members, setMembers] = useState<WorkspaceMember[]>(providedMembers ?? []);
   const [projects, setProjects] = useState<Project[]>(providedProjects ?? []);
   const [events, setEvents] = useState<WorkspaceEvent[]>(providedEvents ?? []);
@@ -93,9 +97,30 @@ export function TaskFormModal({
     setAssigneeId(task?.assignee?.user_id ?? "");
     setProjectId(task?.project?.id ?? defaultProjectId);
     setEventId(task?.event?.id ?? defaultEventId);
+    setLabelIds((task?.labels ?? []).map((label) => label.id));
     setTitleError(null);
     setSubmitError(null);
   }, [isOpen, task, defaultProjectId, defaultEventId, defaultDueDate]);
+
+  useEffect(() => {
+    if (!isOpen || !workspaceId) return;
+    let cancelled = false;
+    const request = Promise.resolve(
+      typeof labelApi.list === "function"
+        ? labelApi.list(workspaceId)
+        : { items: [] as Label[], total: 0 }
+    );
+    request
+      .then((res) => {
+        if (!cancelled) setLabels(res?.items ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setLabels([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, workspaceId]);
 
   useEffect(() => {
     if (providedMembers) {
@@ -170,6 +195,8 @@ export function TaskFormModal({
     ? `${defaultDueDate}T09:00`
     : "";
   const initialAssigneeId = task?.assignee?.user_id ?? "";
+  const initialLabelIds = (task?.labels ?? []).map((label) => label.id).sort();
+  const sortedLabelIds = [...labelIds].sort();
 
   const isDirty =
     title !== initialTitle ||
@@ -179,7 +206,8 @@ export function TaskFormModal({
     dueDate !== initialDueDate ||
     assigneeId !== initialAssigneeId ||
     projectId !== initialProjectId ||
-    eventId !== initialEventId;
+    eventId !== initialEventId ||
+    sortedLabelIds.join(",") !== initialLabelIds.join(",");
 
   const handleCancel = () => {
     if (isDirty && !window.confirm("Discard unsaved changes?")) {
@@ -221,6 +249,7 @@ export function TaskFormModal({
           assignee_id: selectedAssignee,
           project_id: selectedProject,
           event_id: selectedEvent,
+          label_ids: labelIds,
         });
         onSaved(updated, "edit");
       } else {
@@ -234,6 +263,7 @@ export function TaskFormModal({
           assignee_id: selectedAssignee,
           project_id: selectedProject,
           event_id: selectedEvent,
+          label_ids: labelIds,
         });
         onSaved(created, "create");
       }
@@ -304,7 +334,9 @@ export function TaskFormModal({
                 ? TASK_STATUS_OPTIONS.filter((opt) =>
                     allowedTaskStatusOptions(task.status).includes(opt.value)
                   )
-                : TASK_STATUS_OPTIONS
+                : TASK_STATUS_OPTIONS.filter(
+                    (opt) => opt.value === "todo" || opt.value === "in_progress"
+                  )
               ).map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
@@ -410,6 +442,37 @@ export function TaskFormModal({
                 ))}
             </select>
           </div>
+        </div>
+
+        <div className="form-group">
+          <label className="form-label">Labels</label>
+          {labels.length === 0 ? (
+            <p className="text-muted-sm" style={{ margin: 0 }}>
+              No workspace labels yet.
+            </p>
+          ) : (
+            <div className="label-checkbox-grid">
+              {labels.map((label) => {
+                const checked = labelIds.includes(label.id);
+                return (
+                  <label key={label.id} className="label-checkbox-item">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setLabelIds((prev) =>
+                          checked
+                            ? prev.filter((id) => id !== label.id)
+                            : [...prev, label.id]
+                        )
+                      }
+                    />
+                    <span>{label.name}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="modal-actions">

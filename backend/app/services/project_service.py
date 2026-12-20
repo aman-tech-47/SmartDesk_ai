@@ -352,7 +352,7 @@ def get_project_detail(
     base = serialize_project(project, stats_map)
     return ProjectDetailResponse(
         **base.model_dump(),
-        tasks=[serialize_task(task, now_utc) for task in tasks],
+        tasks=[serialize_task(task, now_utc, db=db) for task in tasks],
     )
 
 

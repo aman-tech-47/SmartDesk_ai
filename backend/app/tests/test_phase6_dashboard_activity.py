@@ -186,7 +186,7 @@ def test_dashboard_overview_my_work_filters_and_workspace_isolation(
         json={
             "workspace_id": ws_id,
             "title": "Recent completed task",
-            "status": "completed",
+            "status": "in_progress",
             "priority": "low",
             "due_date": (now - timedelta(days=2)).isoformat(),
             "assignee_id": owner_id,
@@ -194,6 +194,11 @@ def test_dashboard_overview_my_work_filters_and_workspace_isolation(
         headers=owner_h,
     )
     assert recent_done.status_code == 201
+    assert client.patch(
+        f"/api/v1/tasks/{recent_done.json()['id']}",
+        json={"status": "completed"},
+        headers=owner_h,
+    ).status_code == 200
 
     later_task = client.post(
         "/api/v1/tasks",
@@ -675,13 +680,18 @@ def test_archived_task_progress_and_audit_logging_gaps(
         json={
             "workspace_id": ws_id,
             "title": "Shared completed task",
-            "status": "completed",
+            "status": "in_progress",
             "project_id": project["id"],
             "event_id": event["id"],
         },
         headers=owner_h,
     )
     assert shared_completed.status_code == 201
+    assert client.patch(
+        f"/api/v1/tasks/{shared_completed.json()['id']}",
+        json={"status": "completed"},
+        headers=owner_h,
+    ).status_code == 200
     active_project_task = client.post(
         "/api/v1/tasks",
         json={
@@ -736,13 +746,18 @@ def test_archived_task_progress_and_audit_logging_gaps(
         json={
             "workspace_id": ws_id,
             "title": "Event completed task",
-            "status": "completed",
+            "status": "in_progress",
             "project_id": project_two["id"],
             "event_id": event_two["id"],
         },
         headers=owner_h,
     )
     assert completed_event_task.status_code == 201
+    assert client.patch(
+        f"/api/v1/tasks/{completed_event_task.json()['id']}",
+        json={"status": "completed"},
+        headers=owner_h,
+    ).status_code == 200
     open_event_task = client.post(
         "/api/v1/tasks",
         json={

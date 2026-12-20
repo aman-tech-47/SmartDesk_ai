@@ -164,11 +164,16 @@ def test_projects_crud_task_progress_and_unlink_on_delete(
         json={
             "workspace_id": ws_id,
             "title": "Implement layout",
-            "status": "completed",
+            "status": "in_progress",
             "project_id": project_id,
         },
         headers=owner_headers,
     ).json()
+    assert client.patch(
+        f"/api/v1/tasks/{t2['id']}",
+        json={"status": "completed"},
+        headers=owner_headers,
+    ).status_code == 200
     assert t1["project"]["id"] == project_id
 
     # Project details & derived progress (1/2 = 50%)
@@ -429,10 +434,15 @@ def test_events_crud_readiness_dashboard_and_unlink_on_delete(
             "workspace_id": ws_id,
             "title": "Prepare slide deck",
             "event_id": ev_id,
-            "status": "completed",
+            "status": "in_progress",
         },
         headers=owner_headers,
     ).json()
+    assert client.patch(
+        f"/api/v1/tasks/{prep1['id']}",
+        json={"status": "completed"},
+        headers=owner_headers,
+    ).status_code == 200
     prep2 = client.post(
         "/api/v1/tasks",
         json={
