@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { usePermissions } from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { Modal } from "../../components/ui/Modal";
 import { ApiError } from "../../services/apiClient";
@@ -12,6 +13,7 @@ interface ProjectFormModalProps {
   workspaceId: string;
   project?: Project | null;
   members?: WorkspaceMember[];
+  mode?: "full" | "manage";
   onClose: () => void;
   onSaved: (project: Project, mode: "create" | "edit") => void;
 }
@@ -27,10 +29,25 @@ export function ProjectFormModal({
   workspaceId,
   project = null,
   members: providedMembers,
+  mode = "full",
   onClose,
   onSaved,
 }: ProjectFormModalProps) {
   const isEdit = Boolean(project);
+  const isManage = isEdit && mode === "manage";
+  const {
+    canCreateProjects,
+    canEditProjectDetails,
+    canManageProjectMembers,
+  } = usePermissions();
+  const canSave = isEdit
+    ? isManage
+      ? canManageProjectMembers
+      : canEditProjectDetails
+    : canCreateProjects;
+  const statusOptions = PROJECT_STATUS_OPTIONS.filter(
+    (opt) => opt.value !== "archived"
+  );
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -84,13 +101,15 @@ export function ProjectFormModal({
     };
   }, [isOpen, workspaceId, providedMembers]);
 
-  const isDirty =
-    name !== (project?.name ?? "") ||
-    description !== (project?.description ?? "") ||
-    status !== (project?.status ?? "active") ||
-    startDate !== (project?.start_date ?? "") ||
-    dueDate !== (project?.due_date ?? "") ||
-    !sameIdSet(selectedMemberIds, initialMemberIds);
+  const isDirty = isManage
+    ? status !== (project?.status ?? "active") ||
+      !sameIdSet(selectedMemberIds, initialMemberIds)
+    : name !== (project?.name ?? "") ||
+      description !== (project?.description ?? "") ||
+      status !== (project?.status ?? "active") ||
+      startDate !== (project?.start_date ?? "") ||
+      dueDate !== (project?.due_date ?? "") ||
+      !sameIdSet(selectedMemberIds, initialMemberIds);
 
   const toggleMember = (userId: string) => {
     setSelectedMemberIds((prev) =>
@@ -112,13 +131,17 @@ export function ProjectFormModal({
     setNameError(null);
     setDateError(null);
     setSubmitError(null);
+    if (!canSave) {
+      setSubmitError("You do not have permission to save projects in this workspace.");
+      return;
+    }
 
     const cleanedName = name.trim();
-    if (!cleanedName) {
+    if (!isManage && !cleanedName) {
       setNameError("Project name is required.");
       return;
     }
-    if (startDate && dueDate && dueDate < startDate) {
+    if (!isManage && startDate && dueDate && dueDate < startDate) {
       setDateError("Due date cannot be before start date.");
       return;
     }
@@ -127,14 +150,22 @@ export function ProjectFormModal({
     try {
       const cleanedDescription = description.trim() || null;
       if (project) {
-        const updated = await projectApi.update(project.id, {
-          name: cleanedName,
-          description: cleanedDescription,
-          status,
-          start_date: startDate || null,
-          due_date: dueDate || null,
-          member_ids: selectedMemberIds,
-        });
+        const updated = await projectApi.update(
+          project.id,
+          isManage
+            ? {
+                status,
+                member_ids: selectedMemberIds,
+              }
+            : {
+                name: cleanedName,
+                description: cleanedDescription,
+                status,
+                start_date: startDate || null,
+                due_date: dueDate || null,
+                member_ids: selectedMemberIds,
+              }
+        );
         onSaved(updated, "edit");
       } else {
         const created = await projectApi.create({
@@ -158,45 +189,53 @@ export function ProjectFormModal({
     }
   };
 
+  if (!isOpen || !canSave) return null;
+
   return (
     <Modal
-      title={isEdit ? "Edit Project" : "Create Project"}
+      title={
+        isManage ? "Manage Project" : isEdit ? "Edit Project" : "Create Project"
+      }
       isOpen={isOpen}
       isDirty={isDirty}
       onClose={onClose}
     >
       {submitError && <ErrorAlert message={submitError} />}
       <form onSubmit={handleSubmit} noValidate>
-        <div className="form-group">
-          <label htmlFor="project-name-input" className="form-label">
-            Project Name <span className="text-danger">*</span>
-          </label>
-          <input
-            id="project-name-input"
-            type="text"
-            className="form-input"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g., Website Redesign"
-            maxLength={160}
-            required
-          />
-          {nameError && <span className="field-error">{nameError}</span>}
-        </div>
+        {!isManage && (
+          <>
+            <div className="form-group">
+              <label htmlFor="project-name-input" className="form-label">
+                Project Name <span className="text-danger">*</span>
+              </label>
+              <input
+                id="project-name-input"
+                type="text"
+                className="form-input"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g., Website Redesign"
+                maxLength={160}
+                required
+              />
+              {nameError && <span className="field-error">{nameError}</span>}
+            </div>
 
-        <div className="form-group">
-          <label htmlFor="project-description-input" className="form-label">
-            Description
-          </label>
-          <textarea
-            id="project-description-input"
-            className="form-input"
-            rows={3}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe project goals and scope..."
-          />
-        </div>
+            <div className="form-group">
+              <label htmlFor="project-description-input" className="form-label">
+                Description
+              </label>
+              <textarea
+                id="project-description-input"
+                className="form-input"
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Describe project goals and scope..."
+              />
+            </div>
+          </>
+        )}
 
         <div className="form-group">
           <label htmlFor="project-status-select" className="form-label">
@@ -208,7 +247,7 @@ export function ProjectFormModal({
             value={status}
             onChange={(e) => setStatus(e.target.value as ProjectStatus)}
           >
-            {PROJECT_STATUS_OPTIONS.map((opt) => (
+            {statusOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -216,37 +255,41 @@ export function ProjectFormModal({
           </select>
         </div>
 
-        <div className="form-two-col">
-          <div className="form-group">
-            <label htmlFor="project-start-input" className="form-label">
-              Start Date
-            </label>
-            <input
-              id="project-start-input"
-              type="date"
-              className="form-input"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-          </div>
+        {!isManage && (
+          <>
+            <div className="form-two-col">
+              <div className="form-group">
+                <label htmlFor="project-start-input" className="form-label">
+                  Start Date
+                </label>
+                <input
+                  id="project-start-input"
+                  type="date"
+                  className="form-input"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                />
+              </div>
 
-          <div className="form-group">
-            <label htmlFor="project-due-input" className="form-label">
-              Due Date
-            </label>
-            <input
-              id="project-due-input"
-              type="date"
-              className="form-input"
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
-            />
-          </div>
-        </div>
-        {dateError && (
-          <div className="field-error" style={{ marginBottom: 12 }}>
-            {dateError}
-          </div>
+              <div className="form-group">
+                <label htmlFor="project-due-input" className="form-label">
+                  Due Date
+                </label>
+                <input
+                  id="project-due-input"
+                  type="date"
+                  className="form-input"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                />
+              </div>
+            </div>
+            {dateError && (
+              <div className="field-error" style={{ marginBottom: 12 }}>
+                {dateError}
+              </div>
+            )}
+          </>
         )}
 
         <div className="form-group">
@@ -284,7 +327,9 @@ export function ProjectFormModal({
                 ? "Updating..."
                 : "Saving..."
               : isEdit
-              ? "Update Project"
+              ? isManage
+                ? "Save Changes"
+                : "Update Project"
               : "Save Project"}
           </button>
         </div>

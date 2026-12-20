@@ -23,6 +23,7 @@ interface WorkspaceContextValue {
   updateActiveWorkspace: (name: string) => Promise<Workspace>;
   deleteActiveWorkspace: () => Promise<void>;
   reloadWorkspaces: () => Promise<void>;
+  refreshWorkspaces: () => Promise<void>;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | undefined>(
@@ -81,6 +82,44 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     void reloadWorkspaces();
   }, [reloadWorkspaces]);
 
+  const refreshWorkspaces = useCallback(async () => {
+    if (!userId) return;
+    try {
+      const list = await workspaceApi.list();
+      setWorkspaces(list);
+      setActiveWorkspaceId((prevId) => {
+        const stored = prevId || localStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+        if (stored && list.some((ws) => ws.id === stored)) {
+          return stored;
+        }
+        const firstId = list[0]?.id ?? null;
+        if (firstId) {
+          localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, firstId);
+        } else {
+          localStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
+        }
+        return firstId;
+      });
+    } catch {
+      // Keep the current workspace state if a silent role refresh fails.
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const handleSync = () => {
+      if (document.visibilityState !== "hidden") {
+        void refreshWorkspaces();
+      }
+    };
+    window.addEventListener("focus", handleSync);
+    document.addEventListener("visibilitychange", handleSync);
+    return () => {
+      window.removeEventListener("focus", handleSync);
+      document.removeEventListener("visibilitychange", handleSync);
+    };
+  }, [userId, refreshWorkspaces]);
+
   const selectWorkspace = useCallback((workspaceId: string) => {
     setActiveWorkspaceId(workspaceId);
     localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, workspaceId);
@@ -130,7 +169,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [workspaces, activeWorkspaceId]
   );
 
-  const effectiveLoading = isLoading || (userId !== null && loadedUserId !== userId);
+  // Keep mounted pages stable during background reloads, but still show a
+  // loading state for first load, user changes, and retries with no data.
+  const effectiveLoading =
+    (userId !== null && loadedUserId !== userId) ||
+    (isLoading && workspaces.length === 0);
 
   const value = useMemo(
     () => ({
@@ -143,6 +186,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       updateActiveWorkspace,
       deleteActiveWorkspace,
       reloadWorkspaces,
+      refreshWorkspaces,
     }),
     [
       workspaces,
@@ -154,6 +198,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       updateActiveWorkspace,
       deleteActiveWorkspace,
       reloadWorkspaces,
+      refreshWorkspaces,
     ]
   );
 

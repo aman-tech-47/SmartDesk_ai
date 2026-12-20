@@ -1,4 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
+import {
+  allowedTaskStatusOptions,
+  usePermissions,
+} from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { Modal } from "../../components/ui/Modal";
 import { ApiError } from "../../services/apiClient";
@@ -49,6 +53,10 @@ export function TaskFormModal({
   onSaved,
 }: TaskFormModalProps) {
   const isEdit = Boolean(task);
+  const { canCreateTasks, canEditTaskDetails } = usePermissions();
+  const canSave = isEdit
+    ? Boolean(task && canEditTaskDetails(task))
+    : canCreateTasks;
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -184,6 +192,10 @@ export function TaskFormModal({
     e.preventDefault();
     setTitleError(null);
     setSubmitError(null);
+    if (!canSave) {
+      setSubmitError("You do not have permission to save tasks in this workspace.");
+      return;
+    }
 
     const cleanedTitle = title.trim();
     if (!cleanedTitle) {
@@ -234,6 +246,8 @@ export function TaskFormModal({
       setSubmitting(false);
     }
   };
+
+  if (!isOpen || !canSave) return null;
 
   return (
     <Modal
@@ -286,7 +300,14 @@ export function TaskFormModal({
               value={status}
               onChange={(e) => setStatus(e.target.value as TaskStatus)}
             >
-              {TASK_STATUS_OPTIONS.map((opt) => (
+              {(task
+                ? TASK_STATUS_OPTIONS.filter((opt) =>
+                    allowedTaskStatusOptions(task.status).includes(opt.value)
+                  )
+                : TASK_STATUS_OPTIONS.filter(
+                    (opt) => opt.value === "todo" || opt.value === "in_progress"
+                  )
+              ).map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>
@@ -338,11 +359,13 @@ export function TaskFormModal({
               onChange={(e) => setAssigneeId(e.target.value)}
             >
               <option value="">Unassigned</option>
-              {members.map((member) => (
-                <option key={member.user_id} value={member.user_id}>
-                  {member.full_name}
-                </option>
-              ))}
+              {members
+                .filter((member) => member.role !== "viewer")
+                .map((member) => (
+                  <option key={member.user_id} value={member.user_id}>
+                    {member.full_name}
+                  </option>
+                ))}
             </select>
           </div>
         </div>
@@ -359,11 +382,13 @@ export function TaskFormModal({
               onChange={(e) => setProjectId(e.target.value)}
             >
               <option value="">No project</option>
-              {projects.map((proj) => (
-                <option key={proj.id} value={proj.id}>
-                  {proj.name}
-                </option>
-              ))}
+              {projects
+                .filter((proj) => !proj.is_archived)
+                .map((proj) => (
+                  <option key={proj.id} value={proj.id}>
+                    {proj.name}
+                  </option>
+                ))}
             </select>
           </div>
 
@@ -378,11 +403,13 @@ export function TaskFormModal({
               onChange={(e) => setEventId(e.target.value)}
             >
               <option value="">No event</option>
-              {events.map((ev) => (
-                <option key={ev.id} value={ev.id}>
-                  {ev.title}
-                </option>
-              ))}
+              {events
+                .filter((ev) => !ev.is_archived)
+                .map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.title}
+                  </option>
+                ))}
             </select>
           </div>
         </div>

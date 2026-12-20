@@ -2,6 +2,7 @@ import { FileText, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { usePermissionErrorHandler, usePermissions } from "../../app/permissions";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
@@ -20,6 +21,13 @@ const PAGE_SIZE = 9;
 
 export function NotesPage() {
   const { activeWorkspace } = useWorkspace();
+  const {
+    role,
+    canCreateNotes,
+    canEditNote,
+    canDeleteNote,
+  } = usePermissions();
+  const permissionError = usePermissionErrorHandler();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [search, setSearch] = useState("");
@@ -40,13 +48,15 @@ export function NotesPage() {
 
   useEffect(() => {
     if (searchParams.get("new") === "1") {
-      setEditingNote(null);
-      setModalOpen(true);
+      if (canCreateNotes) {
+        setEditingNote(null);
+        setModalOpen(true);
+      }
       const next = new URLSearchParams(searchParams);
       next.delete("new");
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, canCreateNotes]);
 
   const loadLinks = useCallback(async () => {
     if (!activeWorkspace) return;
@@ -92,6 +102,7 @@ export function NotesPage() {
   }, [loadNotes]);
 
   const handleDelete = async (note: Note) => {
+    if (!canDeleteNote(note)) return;
     if (!window.confirm(`Delete note "${note.title}"? This cannot be undone.`)) {
       return;
     }
@@ -103,7 +114,7 @@ export function NotesPage() {
       setFeedback(`Deleted note "${note.title}".`);
       await loadNotes();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete note.");
+      setError(permissionError(err, "Could not delete note."));
     } finally {
       setBusyId(null);
     }
@@ -111,6 +122,27 @@ export function NotesPage() {
 
   const hasFilters = Boolean(search.trim() || projectFilter || eventFilter);
   const notes = data?.items ?? [];
+
+  if (role === "viewer") {
+    return (
+      <div>
+        <div className="page-header">
+          <div>
+            <h1 className="page-title">Notes</h1>
+            <p className="page-description">
+              Capture workspace, project, and event notes.
+            </p>
+          </div>
+        </div>
+        <div className="card" style={{ maxWidth: 540 }}>
+          <h2 className="section-heading">Notes are not available</h2>
+          <p className="page-description">
+            Viewers cannot view or manage notes in this workspace.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -128,17 +160,19 @@ export function NotesPage() {
               {data.total} note{data.total === 1 ? "" : "s"}
             </span>
           )}
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              setEditingNote(null);
-              setModalOpen(true);
-            }}
-          >
-            <Plus size={16} aria-hidden="true" />
-            <span>New Note</span>
-          </button>
+          {canCreateNotes && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setEditingNote(null);
+                setModalOpen(true);
+              }}
+            >
+              <Plus size={16} aria-hidden="true" />
+              <span>New Note</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -258,16 +292,18 @@ export function NotesPage() {
             title="No notes yet"
             description="Create a note to capture meeting decisions, ideas, or project documentation."
             action={
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  setEditingNote(null);
-                  setModalOpen(true);
-                }}
-              >
-                Create Note
-              </button>
+              canCreateNotes ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setEditingNote(null);
+                    setModalOpen(true);
+                  }}
+                >
+                  Create Note
+                </button>
+              ) : undefined
             }
           />
         )
@@ -330,29 +366,33 @@ export function NotesPage() {
                       Open
                     </Link>
                     <div style={{ display: "flex", gap: 4 }}>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm row-action-btn"
-                        aria-label={`Edit ${note.title}`}
-                        title="Edit note"
-                        onClick={() => {
-                          setEditingNote(note);
-                          setModalOpen(true);
-                        }}
-                        disabled={isBusy}
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm text-danger row-action-btn"
-                        aria-label={`Delete ${note.title}`}
-                        title="Delete note"
-                        onClick={() => void handleDelete(note)}
-                        disabled={isBusy}
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                      {canEditNote(note) && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm row-action-btn"
+                          aria-label={`Edit ${note.title}`}
+                          title="Edit note"
+                          onClick={() => {
+                            setEditingNote(note);
+                            setModalOpen(true);
+                          }}
+                          disabled={isBusy}
+                        >
+                          <Pencil size={15} />
+                        </button>
+                      )}
+                      {canDeleteNote(note) && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm text-danger row-action-btn"
+                          aria-label={`Delete ${note.title}`}
+                          title="Delete note"
+                          onClick={() => void handleDelete(note)}
+                          disabled={isBusy}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </article>

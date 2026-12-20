@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { usePermissions } from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { Modal } from "../../components/ui/Modal";
 import { ApiError } from "../../services/apiClient";
@@ -31,6 +32,10 @@ export function NoteFormModal({
   onSaved,
 }: NoteFormModalProps) {
   const isEdit = Boolean(note);
+  const { canCreateNotes, canEditNote } = usePermissions();
+  const canSave = isEdit
+    ? Boolean(note && canEditNote(note))
+    : canCreateNotes;
 
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
@@ -113,6 +118,10 @@ export function NoteFormModal({
     e.preventDefault();
     setTitleError(null);
     setSubmitError(null);
+    if (!canSave) {
+      setSubmitError("You do not have permission to save notes in this workspace.");
+      return;
+    }
 
     const cleanedTitle = title.trim();
     if (!cleanedTitle) {
@@ -151,6 +160,8 @@ export function NoteFormModal({
       setSubmitting(false);
     }
   };
+
+  if (!isOpen || !canSave) return null;
 
   return (
     <Modal
@@ -204,11 +215,13 @@ export function NoteFormModal({
               onChange={(e) => setProjectId(e.target.value)}
             >
               <option value="">None</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
+              {projects
+                .filter((p) => !p.is_archived || p.id === projectId)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
             </select>
           </div>
 
@@ -223,11 +236,13 @@ export function NoteFormModal({
               onChange={(e) => setEventId(e.target.value)}
             >
               <option value="">None</option>
-              {events.map((ev) => (
-                <option key={ev.id} value={ev.id}>
-                  {ev.title}
-                </option>
-              ))}
+              {events
+                .filter((ev) => !ev.is_archived || ev.id === eventId)
+                .map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.title}
+                  </option>
+                ))}
             </select>
           </div>
         </div>

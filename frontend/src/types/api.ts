@@ -1,8 +1,16 @@
-export type WorkspaceRole = "owner" | "admin" | "member";
+export type WorkspaceRole = "owner" | "admin" | "member" | "viewer";
+export type AssignableWorkspaceRole = Exclude<WorkspaceRole, "owner">;
 
 export type TaskStatus = "todo" | "in_progress" | "blocked" | "completed";
-export type TaskPriority = "low" | "medium" | "high";
+export type TaskPriority = "low" | "medium" | "high" | "critical";
 export type TaskDueFilter = "overdue" | "today" | "upcoming" | "no_due_date";
+export type TaskSort =
+  | "due_date"
+  | "priority"
+  | "title"
+  | "created_at"
+  | "updated_at";
+export type TaskOrder = "asc" | "desc";
 
 export type ProjectStatus = "planned" | "active" | "completed" | "archived";
 export type EventTimeFilter = "all" | "upcoming" | "past";
@@ -72,6 +80,49 @@ export interface TaskEventSummary {
   title: string;
 }
 
+export interface TaskChecklistItem {
+  id: string;
+  task_id: string;
+  title: string;
+  is_done: boolean;
+  position: number;
+  created_by_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskDependencySummary {
+  id: string;
+  workspace_id: string;
+  title: string;
+  status: TaskStatus;
+  is_archived: boolean;
+}
+
+export interface TaskComment {
+  id: string;
+  workspace_id: string;
+  task_id: string;
+  body: string;
+  author: TaskUserSummary;
+  created_at: string;
+  updated_at: string;
+  edited_at: string | null;
+}
+
+export interface TaskCommentListResponse {
+  items: TaskComment[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface TaskDependencyListResponse {
+  blocked_by: TaskDependencySummary[];
+  blocks: TaskDependencySummary[];
+}
+
 export interface Task {
   id: string;
   workspace_id: string;
@@ -81,10 +132,19 @@ export interface Task {
   priority: TaskPriority;
   due_date: string | null;
   assignee: TaskUserSummary | null;
+  assignee_is_workspace_member?: boolean | null;
   project: TaskProjectSummary | null;
   event: TaskEventSummary | null;
   created_by: TaskUserSummary;
+  checklist_items?: TaskChecklistItem[];
+  checklist_total?: number;
+  checklist_done?: number;
+  blocked_by?: TaskDependencySummary[];
+  blocks?: TaskDependencySummary[];
+  comment_count?: number;
   is_overdue: boolean;
+  is_archived: boolean;
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -127,9 +187,15 @@ export interface TaskQueryParams {
   priority?: TaskPriority | "";
   assignee_id?: string;
   assigned_to_me?: boolean;
+  unassigned?: boolean;
+  created_by_id?: string;
+  created_by_me?: boolean;
   project_id?: string;
   event_id?: string;
   due_filter?: TaskDueFilter | "";
+  timezone_offset_minutes?: number;
+  sort?: TaskSort;
+  order?: TaskOrder | "";
   page?: number;
   page_size?: number;
 }
@@ -148,6 +214,8 @@ export interface Project {
   completed_tasks: number;
   progress_percent: number;
   created_by: TaskUserSummary;
+  is_archived: boolean;
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -207,6 +275,8 @@ export interface WorkspaceEvent {
   completed_tasks: number;
   readiness_percent: number;
   created_by: TaskUserSummary;
+  is_archived: boolean;
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -250,9 +320,12 @@ export interface EventQueryParams {
   time_filter?: EventTimeFilter;
   from_date?: string;
   to_date?: string;
+  archived?: boolean;
   page?: number;
   page_size?: number;
 }
+
+export type DashboardRange = "today" | "week" | "month" | "all";
 
 export interface DashboardTaskCounts {
   total: number;
@@ -263,12 +336,30 @@ export interface DashboardTaskCounts {
   overdue: number;
 }
 
+export interface DashboardOverviewCounts {
+  members: number;
+  active_projects: number;
+  upcoming_events: number;
+}
+
+export interface DashboardMyWork {
+  assigned: Task[];
+  created: Task[];
+  recently_completed: Task[];
+  overdue: Task[];
+  due_soon: Task[];
+}
+
 export interface DashboardSummary {
   workspace_id: string;
   counts: DashboardTaskCounts;
+  overview?: DashboardOverviewCounts;
+  my_work?: DashboardMyWork;
   upcoming_deadlines: Task[];
+  overdue_deadlines?: Task[];
   active_projects: Project[];
   upcoming_events: WorkspaceEvent[];
+  recent_activity?: AuditLog[];
 }
 
 export type CalendarItemType = "task" | "event";
@@ -363,7 +454,31 @@ export interface WorkspaceInvitePreview {
   invited_by_name: string;
 }
 
-export type NotificationType = "task_assigned" | "workspace_invite";
+export type NotificationType =
+  | "task_assigned"
+  | "task_completed"
+  | "task_due_soon"
+  | "task_overdue"
+  | "task_reopened"
+  | "task_priority_changed"
+  | "task_due_date_changed"
+  | "task_comment_added"
+  | "task_dependency_completed"
+  | "task_checklist_updated"
+  | "workspace_invite"
+  | "workspace_invite_accepted"
+  | "workspace_member_joined"
+  | "workspace_member_removed"
+  | "workspace_role_changed"
+  | "workspace_ownership_transferred"
+  | "project_member_added"
+  | "project_status_changed"
+  | "project_completed"
+  | "project_due_soon"
+  | "event_participant_added"
+  | "event_updated"
+  | "event_cancelled"
+  | "event_reminder";
 
 export interface AppNotification {
   id: string;
@@ -423,4 +538,37 @@ export interface SearchResultItem {
 export interface GlobalSearchResponse {
   query: string;
   results: SearchResultItem[];
+}
+
+export interface AuditLog {
+  id: string;
+  workspace_id: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  summary: string;
+  details: string | null;
+  actor: TaskUserSummary | null;
+  created_at: string;
+  resource_available?: boolean;
+}
+
+export interface AuditLogQueryParams {
+  workspace_id: string;
+  page?: number;
+  page_size?: number;
+  category?: string;
+  actor_id?: string;
+  from_date?: string;
+  to_date?: string;
+  entity_type?: string;
+  entity_id?: string;
+}
+
+export interface AuditLogListResponse {
+  items: AuditLog[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
 }

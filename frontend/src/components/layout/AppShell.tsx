@@ -7,6 +7,7 @@ import {
   ChevronDown,
   FileText,
   FolderKanban,
+  History,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -19,6 +20,7 @@ import {
   User as UserIcon,
   Users,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -31,6 +33,7 @@ import {
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { useWorkspace } from "../../app/WorkspaceContext";
+import { usePermissions } from "../../app/permissions";
 import { getNotificationRoute } from "../../features/notifications/NotificationsPage";
 import { ZunoLogo } from "../branding/ZunoLogo";
 import { ApiError } from "../../services/apiClient";
@@ -42,7 +45,14 @@ import { LoadingState } from "../ui/LoadingState";
 import { Modal } from "../ui/Modal";
 import { ThemeToggle } from "../ui/ThemeToggle";
 
-const NAV_GROUPS = [
+interface NavItem {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  requires?: "notes" | "audit";
+}
+
+const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: "Overview",
     items: [
@@ -61,9 +71,20 @@ const NAV_GROUPS = [
   {
     label: "Workspace",
     items: [
-      { to: "/app/notes", label: "Notes", icon: FileText },
+      {
+        to: "/app/notes",
+        label: "Notes",
+        icon: FileText,
+        requires: "notes",
+      },
       { to: "/app/team", label: "Team", icon: Users },
       { to: "/app/reports", label: "Reports", icon: BarChart3 },
+      {
+        to: "/app/audit",
+        label: "Activity",
+        icon: History,
+        requires: "audit",
+      },
     ],
   },
   {
@@ -116,6 +137,16 @@ export function AppShell() {
     createWorkspace,
     reloadWorkspaces,
   } = useWorkspace();
+  const {
+    canCreateTasks,
+    canCreateProjects,
+    canCreateEvents,
+    canCreateNotes,
+    canViewNotes,
+    canViewAudit,
+  } = usePermissions();
+  const canCreateResources =
+    canCreateTasks || canCreateProjects || canCreateEvents || canCreateNotes;
   const navigate = useNavigate();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -144,6 +175,17 @@ export function AppShell() {
     AppNotification[]
   >([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationToast, setNotificationToast] =
+    useState<AppNotification | null>(null);
+  const [notificationError, setNotificationError] = useState<string | null>(
+    null
+  );
+  const knownNotificationIdsRef = useRef<Set<string>>(new Set());
+  const notificationsInitializedRef = useRef(false);
+  const notificationGenerationRef = useRef(0);
+  const notificationInFlightGenerationRef = useRef<number | null>(null);
+  const notificationFailureCountRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
 
   const topbarRef = useRef<HTMLElement>(null);
   const userId = user?.id ?? null;
@@ -155,20 +197,106 @@ export function AppShell() {
     }
   }, [mobileSearchOpen]);
 
-  const loadNotifications = useCallback(async () => {
-    if (!userId) return;
-    try {
-      const data = await notificationApi.list({ page_size: 5 });
-      setRecentNotifications(data.items);
-      setUnreadCount(data.unread_count);
-    } catch {
-      // Ignore transient notification fetch failures in shell.
+  useEffect(() => {
+    notificationGenerationRef.current += 1;
+    notificationInFlightGenerationRef.current = null;
+    knownNotificationIdsRef.current = new Set();
+    notificationsInitializedRef.current = false;
+    notificationFailureCountRef.current = 0;
+    setRecentNotifications([]);
+    setUnreadCount(0);
+    setNotificationToast(null);
+    setNotificationError(null);
+    setNotifOpen(false);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
     }
   }, [userId]);
+
+  const loadNotifications = useCallback(
+    async (options?: { toastNew?: boolean }) => {
+      if (!userId) return;
+      const generation = notificationGenerationRef.current;
+      if (notificationInFlightGenerationRef.current === generation) return;
+      notificationInFlightGenerationRef.current = generation;
+      try {
+        const data = await notificationApi.list({ page_size: 10 });
+        if (notificationGenerationRef.current !== generation) return;
+        const known = knownNotificationIdsRef.current;
+        const newItems = data.items.filter((item) => !known.has(item.id));
+        data.items.forEach((item) => known.add(item.id));
+        if (
+          options?.toastNew &&
+          notificationsInitializedRef.current &&
+          newItems.length > 0
+        ) {
+          const newest = newItems[0];
+          setNotificationToast(newest);
+          if (toastTimerRef.current !== null) {
+            window.clearTimeout(toastTimerRef.current);
+          }
+          toastTimerRef.current = window.setTimeout(() => {
+            setNotificationToast(null);
+          }, 6000);
+        }
+        notificationsInitializedRef.current = true;
+        notificationFailureCountRef.current = 0;
+        setNotificationError(null);
+        setRecentNotifications(data.items.slice(0, 5));
+        setUnreadCount(data.unread_count);
+      } catch {
+        if (notificationGenerationRef.current !== generation) return;
+        notificationFailureCountRef.current += 1;
+        if (notificationFailureCountRef.current >= 2) {
+          setNotificationError(
+            "Could not load notifications. Check your connection and try again."
+          );
+        }
+      } finally {
+        if (notificationInFlightGenerationRef.current === generation) {
+          notificationInFlightGenerationRef.current = null;
+        }
+      }
+    },
+    [userId]
+  );
 
   useEffect(() => {
     void loadNotifications();
   }, [loadNotifications, activeWorkspace?.id]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void loadNotifications({ toastNew: true });
+    }, 20000);
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState !== "hidden") {
+        void loadNotifications({ toastNew: true });
+      }
+    };
+    window.addEventListener("focus", handleFocusOrVisible);
+    document.addEventListener("visibilitychange", handleFocusOrVisible);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", handleFocusOrVisible);
+      document.removeEventListener("visibilitychange", handleFocusOrVisible);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, [userId, loadNotifications]);
+
+  const visibleNavGroups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => {
+      if (item.requires === "notes") return canViewNotes;
+      if (item.requires === "audit") return canViewAudit;
+      return true;
+    }),
+  }));
 
   useEffect(() => {
     const handleOutside = (event: MouseEvent) => {
@@ -419,9 +547,6 @@ export function AppShell() {
     .charAt(0)
     .toUpperCase();
 
-  const canManageWorkspace =
-    activeWorkspace?.role === "owner" || activeWorkspace?.role === "admin";
-
   return (
     <div className="app-shell">
       <a href="#main-content" className="skip-link">
@@ -475,7 +600,7 @@ export function AppShell() {
         </div>
 
         <nav className="sidebar-nav" aria-label="Workspace navigation">
-          {NAV_GROUPS.map((group) => (
+          {visibleNavGroups.map((group) => (
             <div className="nav-group" key={group.label}>
               <span className="nav-group-label">{group.label}</span>
               {group.items.map(({ to, label, icon: Icon }) => (
@@ -615,6 +740,7 @@ export function AppShell() {
           <div className="topbar-right">
             <ThemeToggle />
 
+            {canCreateResources && (
             <div className="dropdown-wrapper">
               <button
                 type="button"
@@ -635,57 +761,66 @@ export function AppShell() {
               {createMenuOpen && (
                 <div className="dropdown-menu" role="menu">
                   <div className="dropdown-label">Create new</div>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      navigate("/app/tasks?new=1");
-                    }}
-                  >
-                    <span>New Task</span>
-                    <CheckSquare size={15} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      navigate("/app/projects?new=1");
-                    }}
-                  >
-                    <span>New Project</span>
-                    <FolderKanban size={15} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      navigate("/app/events?new=1");
-                    }}
-                  >
-                    <span>New Event</span>
-                    <Sparkles size={15} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="dropdown-item"
-                    role="menuitem"
-                    onClick={() => {
-                      setCreateMenuOpen(false);
-                      navigate("/app/notes?new=1");
-                    }}
-                  >
-                    <span>New Note</span>
-                    <FileText size={15} aria-hidden="true" />
-                  </button>
+                  {canCreateTasks && (
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setCreateMenuOpen(false);
+                        navigate("/app/tasks?new=1");
+                      }}
+                    >
+                      <span>New Task</span>
+                      <CheckSquare size={15} aria-hidden="true" />
+                    </button>
+                  )}
+                  {canCreateProjects && (
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setCreateMenuOpen(false);
+                        navigate("/app/projects?new=1");
+                      }}
+                    >
+                      <span>New Project</span>
+                      <FolderKanban size={15} aria-hidden="true" />
+                    </button>
+                  )}
+                  {canCreateEvents && (
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setCreateMenuOpen(false);
+                        navigate("/app/events?new=1");
+                      }}
+                    >
+                      <span>New Event</span>
+                      <Sparkles size={15} aria-hidden="true" />
+                    </button>
+                  )}
+                  {canCreateNotes && (
+                    <button
+                      type="button"
+                      className="dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setCreateMenuOpen(false);
+                        navigate("/app/notes?new=1");
+                      }}
+                    >
+                      <span>New Note</span>
+                      <FileText size={15} aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
               )}
             </div>
+            )}
 
             <div className="dropdown-wrapper">
               <button
@@ -735,6 +870,31 @@ export function AppShell() {
                       </Link>
                     </div>
                   </div>
+                  {notificationError && (
+                    <div
+                      className="notif-error"
+                      role="alert"
+                      style={{
+                        padding: "10px 12px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <span style={{ fontSize: "0.82rem" }}>
+                        {notificationError}
+                      </span>
+                      <button
+                        type="button"
+                        className="text-link"
+                        style={{ fontSize: "0.8rem" }}
+                        onClick={() => void loadNotifications()}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
                   {recentNotifications.length === 0 ? (
                     <p className="notif-empty">
                       No notifications yet. You&apos;re all caught up.
@@ -822,20 +982,18 @@ export function AppShell() {
                     <span>My Profile</span>
                     <UserIcon size={15} aria-hidden="true" />
                   </button>
-                  {canManageWorkspace && (
-                    <button
-                      type="button"
-                      className="dropdown-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setProfileMenuOpen(false);
-                        navigate("/app/settings");
-                      }}
-                    >
-                      <span>Workspace Settings</span>
-                      <Settings size={15} aria-hidden="true" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      navigate("/app/settings");
+                    }}
+                  >
+                    <span>Workspace Settings</span>
+                    <Settings size={15} aria-hidden="true" />
+                  </button>
                   <div className="dropdown-divider" />
                   <button
                     type="button"
@@ -902,6 +1060,55 @@ export function AppShell() {
           )}
         </main>
       </div>
+
+      {notificationToast && (
+        <div
+          className="card notification-toast"
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            right: 20,
+            bottom: 20,
+            zIndex: 1000,
+            maxWidth: 360,
+            padding: 14,
+            display: "flex",
+            gap: 10,
+            alignItems: "flex-start",
+          }}
+        >
+          <button
+            type="button"
+            className="text-link"
+            style={{
+              flex: 1,
+              textAlign: "left",
+              background: "none",
+              border: 0,
+              padding: 0,
+            }}
+            onClick={() => {
+              const item = notificationToast;
+              setNotificationToast(null);
+              void handleOpenNotification(item);
+            }}
+          >
+            <strong style={{ display: "block" }}>
+              {notificationToast.title}
+            </strong>
+            <span className="text-muted-sm">{notificationToast.message}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            aria-label="Dismiss notification"
+            onClick={() => setNotificationToast(null)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       <Modal
         title="Create New Workspace"

@@ -126,6 +126,8 @@ class EventResponse(BaseModel):
     completed_tasks: int
     readiness_percent: int
     created_by: TaskUserSummary
+    is_archived: bool
+    archived_at: datetime | None
     created_at: datetime
     updated_at: datetime
 

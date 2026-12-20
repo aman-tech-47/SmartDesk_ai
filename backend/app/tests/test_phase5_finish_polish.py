@@ -110,19 +110,24 @@ def test_reports_csv_export_and_global_search(
     )
 
     # Formula-like title to test CSV injection protection
-    client.post(
+    atlas_done = client.post(
         "/api/v1/tasks",
         json={
             "workspace_id": ws_id,
             "title": "=Atlas Task One",
-            "status": "completed",
+            "status": "in_progress",
             "priority": "high",
             "due_date": (now + timedelta(days=1)).isoformat(),
             "assignee_id": owner["user"]["id"],
             "project_id": project["id"],
         },
         headers=owner_headers,
-    )
+    ).json()
+    assert client.patch(
+        f"/api/v1/tasks/{atlas_done['id']}",
+        json={"status": "completed"},
+        headers=owner_headers,
+    ).status_code == 200
     client.post(
         "/api/v1/tasks",
         json={

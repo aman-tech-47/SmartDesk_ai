@@ -6,9 +6,11 @@ from sqlalchemy.orm import Session
 from app.core.deps import (
     get_current_user,
     require_workspace_admin,
+    require_workspace_capability,
     require_workspace_member,
     require_workspace_owner,
 )
+from app.core.permissions import Capability
 from app.db.session import get_db
 from app.models.user import User
 from app.models.workspace import WorkspaceMember
@@ -20,6 +22,7 @@ from app.schemas.workspace import (
     WorkspaceInvitePreviewResponse,
     WorkspaceMemberResponse,
     WorkspaceMemberRoleUpdateRequest,
+    WorkspaceOwnershipTransferRequest,
     WorkspaceResponse,
     WorkspaceUpdateRequest,
 )
@@ -35,6 +38,7 @@ from app.services.workspace_service import (
     preview_invitation,
     remove_workspace_member,
     revoke_workspace_invitation,
+    transfer_workspace_ownership,
     update_member_role,
     update_workspace,
 )
@@ -94,7 +98,9 @@ def get_workspace(
 @router.patch("/{workspace_id}", response_model=WorkspaceResponse)
 def patch_workspace(
     payload: WorkspaceUpdateRequest,
-    membership: WorkspaceMember = Depends(require_workspace_admin),
+    membership: WorkspaceMember = Depends(
+        require_workspace_capability(Capability.WORKSPACE_MANAGE_SETTINGS)
+    ),
     db: Session = Depends(get_db),
 ) -> WorkspaceResponse:
     """Update workspace preferences (owner or admin only)."""
@@ -127,7 +133,9 @@ def get_workspace_members(
 def patch_workspace_member_role(
     user_id: UUID,
     payload: WorkspaceMemberRoleUpdateRequest,
-    membership: WorkspaceMember = Depends(require_workspace_admin),
+    membership: WorkspaceMember = Depends(
+        require_workspace_capability(Capability.WORKSPACE_MANAGE_ROLES)
+    ),
     db: Session = Depends(get_db),
 ) -> WorkspaceMemberResponse:
     """Update a member's role within a workspace (owner or admin only)."""
@@ -154,7 +162,9 @@ def delete_workspace_member(
 )
 def get_workspace_invitations(
     workspace_id: UUID,
-    _: WorkspaceMember = Depends(require_workspace_admin),
+    _: WorkspaceMember = Depends(
+        require_workspace_capability(Capability.WORKSPACE_INVITE_MEMBERS)
+    ),
     db: Session = Depends(get_db),
 ) -> list[WorkspaceInvitationResponse]:
     """List pending invitations for a workspace (owner or admin only)."""
@@ -168,7 +178,9 @@ def get_workspace_invitations(
 )
 def post_workspace_invitation(
     payload: WorkspaceInviteCreateRequest,
-    membership: WorkspaceMember = Depends(require_workspace_admin),
+    membership: WorkspaceMember = Depends(
+        require_workspace_capability(Capability.WORKSPACE_INVITE_MEMBERS)
+    ),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> WorkspaceInvitationResponse:
@@ -183,9 +195,23 @@ def post_workspace_invitation(
 def delete_workspace_invitation(
     workspace_id: UUID,
     invitation_id: UUID,
-    _: WorkspaceMember = Depends(require_workspace_admin),
+    membership: WorkspaceMember = Depends(
+        require_workspace_capability(Capability.WORKSPACE_INVITE_MEMBERS)
+    ),
     db: Session = Depends(get_db),
 ) -> None:
     """Revoke a pending workspace invitation (owner or admin only)."""
-    revoke_workspace_invitation(db, workspace_id, invitation_id)
+    revoke_workspace_invitation(db, membership, invitation_id)
     return None
+
+
+@router.post("/{workspace_id}/transfer-ownership", response_model=WorkspaceResponse)
+def post_transfer_ownership(
+    payload: WorkspaceOwnershipTransferRequest,
+    membership: WorkspaceMember = Depends(
+        require_workspace_capability(Capability.WORKSPACE_TRANSFER_OWNERSHIP)
+    ),
+    db: Session = Depends(get_db),
+) -> WorkspaceResponse:
+    """Transfer workspace ownership atomically (owner only)."""
+    return transfer_workspace_ownership(db, membership, payload)

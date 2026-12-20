@@ -3,15 +3,26 @@ import secrets
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from app.models.audit_log import AuditLog
 from app.models.event import Event, EventParticipant
 from app.models.note import Note
 from app.models.notification import Notification, NotificationType
 from app.models.project import Project, ProjectMember
 from app.models.task import Task
+from app.models.task_checklist_item import TaskChecklistItem
+from app.models.task_comment import TaskComment
+from app.models.task_dependency import TaskDependency
 from app.models.user import User
+from app.core.permissions import (
+    ASSIGNABLE_ROLES,
+    Capability,
+    can_manage_target_role,
+    ensure_role_capability,
+)
 from app.models.workspace import (
     InvitationStatus,
     Workspace,
@@ -26,11 +37,48 @@ from app.schemas.workspace import (
     WorkspaceInvitePreviewResponse,
     WorkspaceMemberResponse,
     WorkspaceMemberRoleUpdateRequest,
+    WorkspaceOwnershipTransferRequest,
     WorkspaceResponse,
     WorkspaceUpdateRequest,
 )
+from app.services.audit_service import record_audit
 from app.services.email import EmailService
-from app.services.notification_service import add_notification
+from app.services.locking import acquire_sqlite_write_lock
+from app.services.notification_service import (
+    authorized_email_recipient_ids,
+    notify_users,
+    notify_workspace_members,
+)
+
+_ASSIGNABLE_ROLE_VALUES = {role.value for role in ASSIGNABLE_ROLES}
+_MEMBERSHIP_CHANGED_DETAIL = "Workspace membership changed. Refresh and try again."
+
+
+def _lock_workspace_and_memberships(
+    db: Session, workspace_id: UUID, user_ids: list[UUID]
+) -> tuple[Workspace | None, dict[UUID, WorkspaceMember]]:
+    """Lock the workspace and selected membership rows, refreshing stale state."""
+    acquire_sqlite_write_lock(db, Workspace, workspace_id)
+    workspace = db.scalar(
+        select(Workspace)
+        .where(Workspace.id == workspace_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if workspace is None:
+        return None, {}
+    unique_ids = sorted(set(user_ids), key=str)
+    rows = db.scalars(
+        select(WorkspaceMember)
+        .where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id.in_(unique_ids),
+        )
+        .order_by(WorkspaceMember.user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    return workspace, {membership.user_id: membership for membership in rows}
 
 
 def _member_count_map(db: Session, workspace_ids: list[UUID]) -> dict[UUID, int]:
@@ -48,6 +96,15 @@ def _ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
+
+
+def _mask_email(email: str) -> str:
+    """Mask an email address for public invitation previews."""
+    local, _, domain = email.partition("@")
+    if not domain:
+        return "***"
+    visible = local[0] if local else "*"
+    return f"{visible}***@{domain}"
 
 
 def _serialize_invitation(
@@ -145,17 +202,28 @@ def update_workspace(
     db: Session, membership: WorkspaceMember, payload: WorkspaceUpdateRequest
 ) -> WorkspaceResponse:
     """Update workspace name for an authorized owner/admin."""
-    workspace = db.get(Workspace, membership.workspace_id)
+    workspace, memberships = _lock_workspace_and_memberships(
+        db, membership.workspace_id, [membership.user_id]
+    )
     if workspace is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workspace not found.",
         )
+    actor = memberships.get(membership.user_id)
+    if actor is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this workspace.",
+        )
+    ensure_role_capability(
+        actor.role, Capability.WORKSPACE_MANAGE_SETTINGS
+    )
     workspace.name = payload.name
     db.add(workspace)
     db.commit()
     db.refresh(workspace)
-    return get_workspace_summary(db, membership)
+    return get_workspace_summary(db, actor)
 
 
 def list_workspace_members(
@@ -204,19 +272,29 @@ def create_workspace_invitation(
     payload: WorkspaceInviteCreateRequest,
 ) -> WorkspaceInvitationResponse:
     """Create a pending workspace invitation and notify existing SmartDesk users."""
-    workspace = db.get(Workspace, membership.workspace_id)
+    workspace, memberships = _lock_workspace_and_memberships(
+        db, membership.workspace_id, [membership.user_id]
+    )
     if workspace is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workspace not found.",
         )
+    actor = memberships.get(membership.user_id)
+    if actor is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this workspace.",
+        )
+    ensure_role_capability(actor.role, Capability.WORKSPACE_INVITE_MEMBERS)
 
+    normalized_email = str(payload.email).strip().lower()
     existing_member = db.scalar(
         select(WorkspaceMember)
         .join(User, User.id == WorkspaceMember.user_id)
         .where(
             WorkspaceMember.workspace_id == workspace.id,
-            User.email == payload.email,
+            func.lower(User.email) == normalized_email,
         )
     )
     if existing_member is not None:
@@ -228,7 +306,7 @@ def create_workspace_invitation(
     existing_invite = db.scalar(
         select(WorkspaceInvitation).where(
             WorkspaceInvitation.workspace_id == workspace.id,
-            WorkspaceInvitation.email == payload.email,
+            func.lower(WorkspaceInvitation.email) == normalized_email,
             WorkspaceInvitation.status == InvitationStatus.PENDING,
         )
     )
@@ -238,28 +316,59 @@ def create_workspace_invitation(
             detail="A pending invitation already exists for this email.",
         )
 
+    if payload.role not in ASSIGNABLE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Workspace ownership must be transferred separately.",
+        )
+
     invitation = WorkspaceInvitation(
         workspace_id=workspace.id,
-        email=payload.email,
+        email=normalized_email,
         role=payload.role,
         token=secrets.token_urlsafe(24),
         invited_by_id=current_user.id,
         status=InvitationStatus.PENDING,
     )
-    db.add(invitation)
-    db.flush()
+    try:
+        with db.begin_nested():
+            db.add(invitation)
+            db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A pending invitation already exists for this email.",
+        ) from None
 
-    invited_user = db.scalar(select(User).where(User.email == payload.email))
+    invited_user = db.scalar(
+        select(User).where(func.lower(User.email) == normalized_email)
+    )
+    invited_name = (
+        invited_user.full_name if invited_user is not None else "a new member"
+    )
+    record_audit(
+        db,
+        workspace_id=workspace.id,
+        actor_id=current_user.id,
+        action="workspace.member_invited",
+        entity_type="workspace_invite",
+        entity_id=str(invitation.id),
+        summary=f"Invited {invited_name} as {payload.role.value}",
+        details=f"Role: {payload.role.value}",
+    )
     if invited_user is not None and invited_user.is_active:
-        add_notification(
+        notify_users(
             db,
-            user_id=invited_user.id,
             workspace_id=workspace.id,
+            user_ids=[invited_user.id],
             notification_type=NotificationType.WORKSPACE_INVITE,
             title=f"Workspace invitation: {workspace.name}",
             message=f"{current_user.full_name} invited you to join \"{workspace.name}\" as {payload.role.value}.",
             related_entity_type="workspace_invite",
             related_entity_id=invitation.token,
+            require_membership=False,
+            dedupe_key_prefix=f"workspace-invite:{invitation.id}",
         )
 
     db.commit()
@@ -292,11 +401,34 @@ def create_workspace_invitation(
 
 
 def revoke_workspace_invitation(
-    db: Session, workspace_id: UUID, invitation_id: UUID
+    db: Session,
+    membership: WorkspaceMember,
+    invitation_id: UUID,
 ) -> None:
     """Revoke a pending workspace invitation."""
-    invitation = db.get(WorkspaceInvitation, invitation_id)
-    if invitation is None or invitation.workspace_id != workspace_id:
+    workspace, memberships = _lock_workspace_and_memberships(
+        db, membership.workspace_id, [membership.user_id]
+    )
+    if workspace is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found.",
+        )
+    actor = memberships.get(membership.user_id)
+    if actor is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this workspace.",
+        )
+    ensure_role_capability(actor.role, Capability.WORKSPACE_INVITE_MEMBERS)
+
+    invitation = db.scalar(
+        select(WorkspaceInvitation)
+        .where(WorkspaceInvitation.id == invitation_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if invitation is None or invitation.workspace_id != workspace.id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Invitation not found.",
@@ -325,7 +457,7 @@ def preview_invitation(db: Session, token: str) -> WorkspaceInvitePreviewRespons
     return WorkspaceInvitePreviewResponse(
         workspace_id=invitation.workspace_id,
         workspace_name=invitation.workspace.name,
-        email=invitation.email,
+        email=_mask_email(invitation.email),
         role=invitation.role,
         status=invitation.status,
         invited_by_name=invitation.invited_by.full_name,
@@ -336,10 +468,27 @@ def accept_invitation(
     db: Session, current_user: User, token: str
 ) -> WorkspaceResponse:
     """Accept a pending workspace invitation for the authenticated user."""
+    stored_role = db.execute(
+        text("SELECT role FROM workspace_invitations WHERE token = :token"),
+        {"token": token},
+    ).scalar_one_or_none()
+    if stored_role is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invitation link is invalid or no longer exists.",
+        )
+    if stored_role not in _ASSIGNABLE_ROLE_VALUES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This invitation has an invalid role. Ask a workspace admin to send a new invitation.",
+        )
+
     invitation = db.scalar(
         select(WorkspaceInvitation)
         .options(selectinload(WorkspaceInvitation.workspace))
         .where(WorkspaceInvitation.token == token)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if invitation is None:
         raise HTTPException(
@@ -356,6 +505,11 @@ def accept_invitation(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"This invitation was sent to {invitation.email}. Sign in with that email to accept.",
         )
+    if invitation.role not in ASSIGNABLE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This invitation has an invalid role. Ask a workspace admin to send a new invitation.",
+        )
 
     existing_member = db.scalar(
         select(WorkspaceMember).where(
@@ -364,6 +518,21 @@ def accept_invitation(
         )
     )
     was_added = existing_member is None
+    accepted_at = datetime.now(UTC)
+    accepted_update = db.execute(
+        update(WorkspaceInvitation)
+        .where(
+            WorkspaceInvitation.id == invitation.id,
+            WorkspaceInvitation.status == InvitationStatus.PENDING,
+        )
+        .values(status=InvitationStatus.ACCEPTED, accepted_at=accepted_at)
+    )
+    if accepted_update.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This invitation has already been processed.",
+        )
     if was_added:
         membership = WorkspaceMember(
             workspace_id=invitation.workspace_id,
@@ -372,19 +541,66 @@ def accept_invitation(
         )
         db.add(membership)
         db.flush()
+        record_audit(
+            db,
+            workspace_id=invitation.workspace_id,
+            actor_id=current_user.id,
+            action="workspace.member_joined",
+            entity_type="user",
+            entity_id=str(current_user.id),
+            summary=(
+                f"{current_user.full_name} joined the workspace as "
+                f"{membership.role.value}"
+            ),
+        )
     else:
         membership = existing_member
 
-    invitation.status = InvitationStatus.ACCEPTED
-    invitation.accepted_at = datetime.now(UTC)
-    db.add(invitation)
+    workspace_name = invitation.workspace.name
+    inviter = db.get(User, invitation.invited_by_id)
+
+    if inviter is not None and inviter.id != current_user.id:
+        notify_users(
+            db,
+            workspace_id=invitation.workspace_id,
+            user_ids=[inviter.id],
+            notification_type=NotificationType.WORKSPACE_INVITE_ACCEPTED,
+            title=f"Invitation accepted: {workspace_name}",
+            message=(
+                f"{current_user.full_name} accepted your invitation to join "
+                f"\"{workspace_name}\" as {membership.role.value}."
+            ),
+            related_entity_type="workspace",
+            related_entity_id=str(invitation.workspace_id),
+            exclude_user_ids=[current_user.id],
+            dedupe_key_prefix=f"workspace-invite-accepted:{invitation.id}",
+        )
+    if was_added:
+        notify_workspace_members(
+            db,
+            workspace_id=invitation.workspace_id,
+            roles=[WorkspaceRole.OWNER, WorkspaceRole.ADMIN],
+            notification_type=NotificationType.WORKSPACE_MEMBER_JOINED,
+            title=f"New member joined: {workspace_name}",
+            message=(
+                f"{current_user.full_name} joined \"{workspace_name}\" as "
+                f"{membership.role.value}."
+            ),
+            related_entity_type="workspace",
+            related_entity_id=str(invitation.workspace_id),
+            exclude_user_ids=[current_user.id, invitation.invited_by_id],
+            dedupe_key_prefix=f"workspace-member-joined:{invitation.id}",
+        )
     db.commit()
 
-    workspace_name = invitation.workspace.name
     email_service = EmailService()
 
-    inviter = db.get(User, invitation.invited_by_id)
-    if inviter is not None and inviter.is_active and inviter.id != current_user.id:
+    if (
+        inviter is not None
+        and inviter.is_active
+        and inviter.id != current_user.id
+        and authorized_email_recipient_ids(db, invitation.workspace_id, [inviter.id])
+    ):
         accepted_mail = email_service.build_invitation_accepted_email(
             recipient_name=inviter.full_name,
             workspace_name=workspace_name,
@@ -416,6 +632,9 @@ def accept_invitation(
                 admin_user is None
                 or not admin_user.is_active
                 or admin_user.id in notified_ids
+                or not authorized_email_recipient_ids(
+                    db, invitation.workspace_id, [admin_user.id]
+                )
             ):
                 continue
             notified_ids.add(admin_user.id)
@@ -443,26 +662,113 @@ def update_member_role(
     target_user_id: UUID,
     payload: WorkspaceMemberRoleUpdateRequest,
 ) -> WorkspaceMemberResponse:
-    """Change a member's role between admin and member (owner protected)."""
-    target_membership = db.scalar(
-        select(WorkspaceMember).where(
-            WorkspaceMember.workspace_id == actor_membership.workspace_id,
-            WorkspaceMember.user_id == target_user_id,
+    """Change a member's role within the actor's permitted authority."""
+    if payload.role not in ASSIGNABLE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Workspace ownership must be transferred separately.",
         )
+    workspace, memberships = _lock_workspace_and_memberships(
+        db,
+        actor_membership.workspace_id,
+        [actor_membership.user_id, target_user_id],
     )
+    if workspace is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found.",
+        )
+    actor = memberships.get(actor_membership.user_id)
+    if actor is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this workspace.",
+        )
+    ensure_role_capability(actor.role, Capability.WORKSPACE_MANAGE_ROLES)
+
+    target_membership = memberships.get(target_user_id)
     if target_membership is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workspace member not found.",
+        )
+    if target_user_id == actor.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot change your own workspace role.",
         )
     if target_membership.role == WorkspaceRole.OWNER:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Workspace owner role cannot be changed.",
         )
+    if not can_manage_target_role(actor.role, target_membership.role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the workspace owner can manage another admin.",
+        )
 
-    target_membership.role = payload.role
-    db.add(target_membership)
+    previous_role = target_membership.role
+    if previous_role == payload.role:
+        user = db.get(User, target_user_id)
+        assert user is not None
+        return WorkspaceMemberResponse(
+            user_id=user.id,
+            full_name=user.full_name,
+            email=user.email,
+            role=target_membership.role,
+            joined_at=target_membership.created_at,
+        )
+
+    updated = db.execute(
+        update(WorkspaceMember)
+        .where(
+            WorkspaceMember.id == target_membership.id,
+            WorkspaceMember.role == previous_role,
+        )
+        .values(role=payload.role)
+    )
+    if updated.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_MEMBERSHIP_CHANGED_DETAIL,
+        )
+    db.refresh(target_membership)
+    workspace_name = workspace.name
+    notify_users(
+        db,
+        workspace_id=workspace.id,
+        user_ids=[target_user_id],
+        notification_type=NotificationType.WORKSPACE_ROLE_CHANGED,
+        title=f"Role changed: {workspace_name}",
+        message=(
+            f"Your role in \"{workspace_name}\" changed from "
+            f"{previous_role.value} to {payload.role.value}."
+        ),
+        related_entity_type="workspace",
+        related_entity_id=str(workspace.id),
+        exclude_user_ids=[actor.user_id],
+    )
+    target_user_for_audit = db.get(User, target_user_id)
+    target_name = (
+        target_user_for_audit.full_name
+        if target_user_for_audit is not None
+        else "a member"
+    )
+    record_audit(
+        db,
+        workspace_id=workspace.id,
+        actor_id=actor.user_id,
+        action="workspace.role_changed",
+        entity_type="user",
+        entity_id=str(target_user_id),
+        summary=(
+            f"Changed {target_name}'s role from {previous_role.value} to "
+            f"{payload.role.value}"
+        ),
+        details=f"Role: {previous_role.value} -> {payload.role.value}",
+    )
     db.commit()
     db.refresh(target_membership)
 
@@ -482,13 +788,26 @@ def remove_workspace_member(
     actor_membership: WorkspaceMember,
     target_user_id: UUID,
 ) -> None:
-    """Remove a non-owner member from the workspace while retaining historical work."""
-    target_membership = db.scalar(
-        select(WorkspaceMember).where(
-            WorkspaceMember.workspace_id == actor_membership.workspace_id,
-            WorkspaceMember.user_id == target_user_id,
-        )
+    """Remove a member within the actor's permitted authority."""
+    workspace, memberships = _lock_workspace_and_memberships(
+        db,
+        actor_membership.workspace_id,
+        [actor_membership.user_id, target_user_id],
     )
+    if workspace is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found.",
+        )
+    actor = memberships.get(actor_membership.user_id)
+    if actor is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this workspace.",
+        )
+    ensure_role_capability(actor.role, Capability.WORKSPACE_MANAGE_MEMBERS)
+
+    target_membership = memberships.get(target_user_id)
     if target_membership is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -499,15 +818,68 @@ def remove_workspace_member(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Workspace owner cannot be removed.",
         )
+    if target_user_id == actor.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot remove yourself from the workspace.",
+        )
+    if not can_manage_target_role(actor.role, target_membership.role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the workspace owner can remove another admin.",
+        )
 
     target_user = db.get(User, target_user_id)
-    workspace = db.get(Workspace, actor_membership.workspace_id)
-    actor_user = db.get(User, actor_membership.user_id)
+    actor_user = db.get(User, actor.user_id)
+    workspace_name = workspace.name
+    target_membership_id = target_membership.id
+    target_role = target_membership.role
+    deleted = db.execute(
+        delete(WorkspaceMember).where(
+            WorkspaceMember.id == target_membership_id,
+            WorkspaceMember.role == target_role,
+        )
+    )
+    if deleted.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_MEMBERSHIP_CHANGED_DETAIL,
+        )
 
-    db.delete(target_membership)
+    notify_users(
+        db,
+        workspace_id=workspace.id,
+        user_ids=[target_user_id],
+        notification_type=NotificationType.WORKSPACE_MEMBER_REMOVED,
+        title=f"Removed from workspace: {workspace_name}",
+        message=(
+            f"{actor_user.full_name if actor_user else 'A workspace administrator'} "
+            f"removed you from \"{workspace_name}\"."
+        ),
+        related_entity_type="workspace",
+        related_entity_id=str(workspace.id),
+        exclude_user_ids=[actor.user_id],
+        require_membership=False,
+        dedupe_key_prefix=f"workspace-member-removed:{target_membership_id}",
+    )
+    record_audit(
+        db,
+        workspace_id=workspace.id,
+        actor_id=actor.user_id,
+        action="workspace.member_removed",
+        entity_type="user",
+        entity_id=str(target_user_id),
+        summary=(
+            f"Removed {target_user.full_name if target_user else 'a member'} "
+            f"from the workspace"
+        ),
+    )
     db.commit()
 
-    if target_user is not None and target_user.is_active and workspace is not None:
+    if target_user is not None and authorized_email_recipient_ids(
+        db, workspace.id, [target_user.id], allow_non_member=True
+    ):
         email_service = EmailService()
         removed_mail = email_service.build_workspace_member_removed_email(
             recipient_name=target_user.full_name,
@@ -520,25 +892,187 @@ def remove_workspace_member(
             rendered=removed_mail,
             category="workspace",
             user_id=target_user.id,
+            idempotency_key=(
+                f"workspace-member-removed:{target_membership_id}:"
+                f"{target_user.id}"
+            ),
         )
 
 
-def delete_workspace(db: Session, membership: WorkspaceMember) -> None:
-    """Permanently delete a workspace and all workspace-scoped records (owner only)."""
-    workspace = db.get(Workspace, membership.workspace_id)
+def transfer_workspace_ownership(
+    db: Session,
+    actor_membership: WorkspaceMember,
+    payload: WorkspaceOwnershipTransferRequest,
+) -> WorkspaceResponse:
+    """Atomically transfer ownership to another active workspace member."""
+    workspace, memberships = _lock_workspace_and_memberships(
+        db,
+        actor_membership.workspace_id,
+        [actor_membership.user_id, payload.new_owner_id],
+    )
     if workspace is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Workspace not found.",
         )
+    actor = memberships.get(actor_membership.user_id)
+    if actor is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this workspace.",
+        )
+    ensure_role_capability(actor.role, Capability.WORKSPACE_TRANSFER_OWNERSHIP)
+    if workspace.owner_id != actor.user_id or actor.role != WorkspaceRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the workspace owner can transfer ownership.",
+        )
+    if payload.new_owner_id == actor.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You already own this workspace.",
+        )
+    new_owner_membership = memberships.get(payload.new_owner_id)
+    if new_owner_membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace member not found.",
+        )
+    new_owner_user = db.get(User, payload.new_owner_id)
+    if new_owner_user is None or not new_owner_user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Ownership can only transfer to an active workspace member.",
+        )
+    if new_owner_membership.role == WorkspaceRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Target member already owns the workspace.",
+        )
+
+    actor_user = db.get(User, actor.user_id)
+    actor_name = actor_user.full_name if actor_user else "Workspace owner"
+    workspace_name = workspace.name
+    previous_new_owner_role = new_owner_membership.role
+    try:
+        workspace_updated = db.execute(
+            update(Workspace)
+            .where(
+                Workspace.id == workspace.id,
+                Workspace.owner_id == actor.user_id,
+            )
+            .values(owner_id=new_owner_user.id)
+        )
+        if workspace_updated.rowcount != 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=_MEMBERSHIP_CHANGED_DETAIL,
+            )
+        actor_updated = db.execute(
+            update(WorkspaceMember)
+            .where(
+                WorkspaceMember.id == actor.id,
+                WorkspaceMember.role == WorkspaceRole.OWNER,
+            )
+            .values(role=WorkspaceRole.ADMIN)
+        )
+        if actor_updated.rowcount != 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=_MEMBERSHIP_CHANGED_DETAIL,
+            )
+        new_owner_updated = db.execute(
+            update(WorkspaceMember)
+            .where(
+                WorkspaceMember.id == new_owner_membership.id,
+                WorkspaceMember.role == previous_new_owner_role,
+            )
+            .values(role=WorkspaceRole.OWNER)
+        )
+        if new_owner_updated.rowcount != 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=_MEMBERSHIP_CHANGED_DETAIL,
+            )
+
+        # Ownership transfer deliberately notifies the acting previous owner as
+        # well as the new owner. This is a documented actor-exclusion exception
+        # because both users must confirm their changed access level.
+        notify_users(
+            db,
+            workspace_id=workspace.id,
+            user_ids=[actor.user_id],
+            notification_type=NotificationType.WORKSPACE_OWNERSHIP_TRANSFERRED,
+            title=f"Ownership transferred: {workspace_name}",
+            message=(
+                f"You transferred ownership of \"{workspace_name}\" to "
+                f"{new_owner_user.full_name}. You are now an admin."
+            ),
+            related_entity_type="workspace",
+            related_entity_id=str(workspace.id),
+        )
+        notify_users(
+            db,
+            workspace_id=workspace.id,
+            user_ids=[new_owner_user.id],
+            notification_type=NotificationType.WORKSPACE_OWNERSHIP_TRANSFERRED,
+            title=f"You are now the owner: {workspace_name}",
+            message=(
+                f"{actor_name} transferred ownership of \"{workspace_name}\" to you."
+            ),
+            related_entity_type="workspace",
+            related_entity_id=str(workspace.id),
+        )
+        record_audit(
+            db,
+            workspace_id=workspace.id,
+            actor_id=actor.user_id,
+            action="workspace.ownership_transferred",
+            entity_type="workspace",
+            entity_id=str(workspace.id),
+            summary=f"Transferred ownership to {new_owner_user.full_name}",
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    db.refresh(workspace)
+    db.refresh(actor)
+    db.refresh(new_owner_membership)
+    return get_workspace_summary(db, actor)
+
+
+def delete_workspace(db: Session, membership: WorkspaceMember) -> None:
+    """Permanently delete a workspace and all workspace-scoped records (owner only)."""
+    workspace, memberships = _lock_workspace_and_memberships(
+        db, membership.workspace_id, [membership.user_id]
+    )
+    if workspace is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found.",
+        )
+    actor = memberships.get(membership.user_id)
+    if actor is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have access to this workspace.",
+        )
+    ensure_role_capability(actor.role, Capability.WORKSPACE_DELETE)
 
     ws_id = workspace.id
     event_ids = select(Event.id).where(Event.workspace_id == ws_id)
     project_ids = select(Project.id).where(Project.workspace_id == ws_id)
 
+    db.execute(delete(AuditLog).where(AuditLog.workspace_id == ws_id))
     db.execute(delete(Notification).where(Notification.workspace_id == ws_id))
     db.execute(delete(WorkspaceInvitation).where(WorkspaceInvitation.workspace_id == ws_id))
     db.execute(delete(Note).where(Note.workspace_id == ws_id))
+    task_ids = select(Task.id).where(Task.workspace_id == ws_id)
+    db.execute(delete(TaskChecklistItem).where(TaskChecklistItem.task_id.in_(task_ids)))
+    db.execute(delete(TaskDependency).where(TaskDependency.task_id.in_(task_ids)))
+    db.execute(delete(TaskComment).where(TaskComment.workspace_id == ws_id))
     db.execute(delete(Task).where(Task.workspace_id == ws_id))
     db.execute(delete(EventParticipant).where(EventParticipant.event_id.in_(event_ids)))
     db.execute(delete(Event).where(Event.workspace_id == ws_id))

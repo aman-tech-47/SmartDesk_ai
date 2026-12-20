@@ -12,6 +12,7 @@ This roadmap tracks the Zuno modernization phases. Historical functional phase p
 | Phase 0.5 | Silent token refresh | Complete |
 | Phase 1 | Zuno branding and design system | Complete |
 | Phase 2 | UI/UX refinement and experience modernization | Complete (implementation, tests, documentation; pending review/merge) |
+| RBAC Backend | Phase 3 RBAC backend on `feature/rbac-backend` | Complete (implementation, tests, documentation; pending review/merge) |
 | Phase 3 onward | Next modernization phases | Pending |
 
 ---
@@ -40,6 +41,20 @@ This roadmap tracks the Zuno modernization phases. Historical functional phase p
 - Priorities covered: dashboard, sidebar/layout, tasks, projects, calendar/events, workspace/team, notes, reports, global search, notifications, settings, forms/dialogs, responsive layouts, and accessibility.
 - Added focused Phase 2 UI tests and verified frontend tests, backend tests, production build, and responsive layouts in light and dark modes.
 - Full details: `docs/ZUNO_PHASE_2_UI_UX.md`.
+
+## RBAC Backend — Phase 3 RBAC Backend
+
+- **Status:** Complete in the working tree on `feature/rbac-backend`; pending user review and merge.
+- Added the four-role permission model, workspace membership enforcement, deterministic in-app notifications, concurrency hardening, and migration validation.
+- Verified backend tests, frontend tests, frontend production build, and Alembic upgrade/downgrade/re-upgrade checks.
+- Full details: `docs/RBAC_BACKEND.md`.
+
+## RBAC Frontend — Phase 4 Frontend RBAC
+
+- **Status:** Complete in the working tree on `feature/frontend-rbac`; pending user review and merge.
+- Added frontend support for four workspace roles, centralized permission checks, Viewer invitations, role-aware resource controls, and ownership transfer UI.
+- Verified frontend tests (`52 passed`), backend tests (`52 passed`), frontend production build, and `git diff --check`.
+- Full details: `docs/RBAC_FRONTEND.md`.
 
 ## Phase 3 Onward — Pending
 

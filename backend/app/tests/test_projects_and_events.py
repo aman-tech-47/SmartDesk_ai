@@ -164,11 +164,16 @@ def test_projects_crud_task_progress_and_unlink_on_delete(
         json={
             "workspace_id": ws_id,
             "title": "Implement layout",
-            "status": "completed",
+            "status": "in_progress",
             "project_id": project_id,
         },
         headers=owner_headers,
     ).json()
+    assert client.patch(
+        f"/api/v1/tasks/{t2['id']}",
+        json={"status": "completed"},
+        headers=owner_headers,
+    ).status_code == 200
     assert t1["project"]["id"] == project_id
 
     # Project details & derived progress (1/2 = 50%)
@@ -199,17 +204,73 @@ def test_projects_crud_task_progress_and_unlink_on_delete(
         == 422
     )
 
-    # Archive project
-    archived = client.patch(
+    # Owner updates members, then archives via the dedicated action
+    member_update = client.patch(
         f"/api/v1/projects/{project_id}",
-        json={"status": "archived", "member_ids": [owner_auth["user"]["id"]]},
+        json={"member_ids": [owner_auth["user"]["id"]]},
         headers=owner_headers,
     )
+    assert member_update.status_code == 200
+    assert member_update.json()["member_count"] == 1
+    assert (
+        client.patch(
+            f"/api/v1/projects/{project_id}",
+            json={"status": "archived"},
+            headers=owner_headers,
+        ).status_code
+        == 403
+    )
+    archived = client.post(
+        f"/api/v1/projects/{project_id}/archive", headers=owner_headers
+    )
     assert archived.status_code == 200
-    assert archived.json()["status"] == "archived"
-    assert archived.json()["member_count"] == 1
+    assert archived.json()["is_archived"] is True
+    assert archived.json()["archived_at"] is not None
+    assert archived.json()["status"] == "active"
 
-    # Search & status filter
+    # Archive cascades to linked tasks without changing their status
+    archived_t1 = client.get(
+        f"/api/v1/tasks/{t1['id']}", headers=owner_headers
+    ).json()
+    archived_t2 = client.get(
+        f"/api/v1/tasks/{t2['id']}", headers=owner_headers
+    ).json()
+    assert archived_t1["is_archived"] is True
+    assert archived_t2["is_archived"] is True
+    assert archived_t2["status"] == "completed"
+
+    # Archived visibility is owner-only
+    assert (
+        client.get(
+            f"/api/v1/projects/{project_id}", headers=member_headers
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            f"/api/v1/projects?workspace_id={ws_id}&status=archived",
+            headers=member_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/tasks",
+            json={"workspace_id": ws_id, "title": "Late task", "project_id": project_id},
+            headers=owner_headers,
+        ).status_code
+        == 400
+    )
+    assert (
+        client.patch(
+            f"/api/v1/projects/{project_id}",
+            json={"name": "Archived rename"},
+            headers=owner_headers,
+        ).status_code
+        == 403
+    )
+
+    # Search & archived filter (owner only)
     archived_list = client.get(
         f"/api/v1/projects?workspace_id={ws_id}&status=archived&search=Redesign",
         headers=owner_headers,
@@ -222,30 +283,46 @@ def test_projects_crud_task_progress_and_unlink_on_delete(
         client.get(
             f"/api/v1/projects/{project_id}", headers=outsider_headers
         ).status_code
-        == 403
+        == 404
     )
     assert (
         client.delete(
             f"/api/v1/projects/{project_id}", headers=outsider_headers
         ).status_code
-        == 403
+        == 404
     )
 
-    # Delete project retains tasks and unlinks project_id
-    del_res = client.delete(
-        f"/api/v1/projects/{project_id}", headers=owner_headers
+    # No role can delete projects
+    assert (
+        client.delete(
+            f"/api/v1/projects/{project_id}", headers=owner_headers
+        ).status_code
+        == 403
     )
-    assert del_res.status_code == 204
     assert (
         client.get(
             f"/api/v1/projects/{project_id}", headers=owner_headers
         ).status_code
-        == 404
+        == 200
     )
-    retained = client.get(
+
+    # Restore reinstates project and tasks with previous statuses
+    restored = client.post(
+        f"/api/v1/projects/{project_id}/restore", headers=owner_headers
+    )
+    assert restored.status_code == 200
+    assert restored.json()["is_archived"] is False
+    restored_t1 = client.get(
+        f"/api/v1/tasks/{t1['id']}", headers=owner_headers
+    ).json()
+    restored_t2 = client.get(
         f"/api/v1/tasks/{t2['id']}", headers=owner_headers
     ).json()
-    assert retained["project"] is None
+    assert restored_t1["is_archived"] is False
+    assert restored_t1["status"] == "todo"
+    assert restored_t2["is_archived"] is False
+    assert restored_t2["status"] == "completed"
+    assert restored_t2["project"]["id"] == project_id
 
 
 def test_events_crud_readiness_dashboard_and_unlink_on_delete(
@@ -357,10 +434,15 @@ def test_events_crud_readiness_dashboard_and_unlink_on_delete(
             "workspace_id": ws_id,
             "title": "Prepare slide deck",
             "event_id": ev_id,
-            "status": "completed",
+            "status": "in_progress",
         },
         headers=owner_headers,
     ).json()
+    assert client.patch(
+        f"/api/v1/tasks/{prep1['id']}",
+        json={"status": "completed"},
+        headers=owner_headers,
+    ).status_code == 200
     prep2 = client.post(
         "/api/v1/tasks",
         json={
@@ -417,7 +499,7 @@ def test_events_crud_readiness_dashboard_and_unlink_on_delete(
         client.get(
             f"/api/v1/events/{ev_id}", headers=outsider_headers
         ).status_code
-        == 403
+        == 404
     )
     assert (
         client.get(
@@ -426,14 +508,82 @@ def test_events_crud_readiness_dashboard_and_unlink_on_delete(
         == 404
     )
 
-    # Delete event retains preparation tasks and unlinks event_id
+    # No role can delete events
     assert (
         client.delete(
             f"/api/v1/events/{ev_id}", headers=owner_headers
         ).status_code
-        == 204
+        == 403
     )
-    retained_prep = client.get(
+
+    # Owner archives event; linked tasks archive without status changes
+    archived = client.post(
+        f"/api/v1/events/{ev_id}/archive", headers=owner_headers
+    )
+    assert archived.status_code == 200
+    assert archived.json()["is_archived"] is True
+    archived_prep1 = client.get(
+        f"/api/v1/tasks/{prep1['id']}", headers=owner_headers
+    ).json()
+    archived_prep2 = client.get(
         f"/api/v1/tasks/{prep2['id']}", headers=owner_headers
     ).json()
-    assert retained_prep["event"] is None
+    assert archived_prep1["is_archived"] is True
+    assert archived_prep1["status"] == "completed"
+    assert archived_prep2["is_archived"] is True
+    assert archived_prep2["status"] == "todo"
+
+    # Archived event visibility is owner-only
+    assert (
+        client.get(
+            f"/api/v1/events/{ev_id}", headers=teammate_headers
+        ).status_code
+        == 403
+    )
+    assert (
+        client.get(
+            f"/api/v1/events?workspace_id={ws_id}&archived=true",
+            headers=teammate_headers,
+        ).status_code
+        == 403
+    )
+    archived_list = client.get(
+        f"/api/v1/events?workspace_id={ws_id}&archived=true",
+        headers=owner_headers,
+    )
+    assert archived_list.status_code == 200
+    assert archived_list.json()["total"] == 1
+    assert (
+        client.post(
+            "/api/v1/tasks",
+            json={"workspace_id": ws_id, "title": "Late prep", "event_id": ev_id},
+            headers=owner_headers,
+        ).status_code
+        == 400
+    )
+    assert (
+        client.patch(
+            f"/api/v1/events/{ev_id}",
+            json={"title": "Archived rename"},
+            headers=owner_headers,
+        ).status_code
+        == 403
+    )
+
+    # Restore event and preparation tasks with previous statuses
+    restored = client.post(
+        f"/api/v1/events/{ev_id}/restore", headers=owner_headers
+    )
+    assert restored.status_code == 200
+    assert restored.json()["is_archived"] is False
+    restored_prep1 = client.get(
+        f"/api/v1/tasks/{prep1['id']}", headers=owner_headers
+    ).json()
+    restored_prep2 = client.get(
+        f"/api/v1/tasks/{prep2['id']}", headers=owner_headers
+    ).json()
+    assert restored_prep1["is_archived"] is False
+    assert restored_prep1["status"] == "completed"
+    assert restored_prep2["is_archived"] is False
+    assert restored_prep2["status"] == "todo"
+    assert restored_prep2["event"]["id"] == ev_id

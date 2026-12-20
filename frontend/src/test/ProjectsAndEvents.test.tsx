@@ -135,6 +135,8 @@ const SAMPLE_PROJECT: Project = {
     full_name: "Alex Rivera",
     email: "alex@example.com",
   },
+  is_archived: false,
+  archived_at: null,
   created_at: "2026-12-01T00:00:00Z",
   updated_at: "2026-12-05T00:00:00Z",
 };
@@ -160,6 +162,8 @@ const SAMPLE_TASK: Task = {
     email: "alex@example.com",
   },
   is_overdue: false,
+  is_archived: false,
+  archived_at: null,
   created_at: "2026-12-02T00:00:00Z",
   updated_at: "2026-12-02T00:00:00Z",
 };
@@ -190,6 +194,8 @@ const SAMPLE_EVENT: WorkspaceEvent = {
     full_name: "Alex Rivera",
     email: "alex@example.com",
   },
+  is_archived: false,
+  archived_at: null,
   created_at: "2026-12-02T00:00:00Z",
   updated_at: "2026-12-02T00:00:00Z",
 };
@@ -307,6 +313,7 @@ describe("SmartDesk Phase 3 Projects + Events", () => {
       ...SAMPLE_TASK,
       id: "prep-1",
       title: "Book conference room",
+      status: "in_progress",
       project: null,
       event: { id: "ev-1", title: "Launch Kickoff" },
     };
@@ -364,7 +371,9 @@ describe("SmartDesk Phase 3 Projects + Events", () => {
         <App />
       </MemoryRouter>
     );
-    expect(await screen.findByText("Active Projects")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Active Projects" })
+    ).toBeInTheDocument();
     expect(screen.getByText("Website Launch")).toBeInTheDocument();
     expect(screen.getByText("Launch Kickoff")).toBeInTheDocument();
   });

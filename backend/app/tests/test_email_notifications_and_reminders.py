@@ -119,6 +119,7 @@ def test_workspace_task_project_and_event_email_triggers(
             "description": "Review endpoints",
             "assignee_id": member["user"]["id"],
             "due_date": due_iso,
+            "status": "in_progress",
         },
         headers=_headers(owner["access_token"]),
     )
@@ -196,6 +197,15 @@ def test_workspace_task_project_and_event_email_triggers(
             json={"status": "completed"},
             headers=_headers(member["access_token"]),
         ).status_code
+        == 403
+    )
+    assert not provider.sent_messages
+    assert (
+        client.patch(
+            f"/api/v1/projects/{project_id}",
+            json={"status": "completed"},
+            headers=_headers(admin["access_token"]),
+        ).status_code
         == 200
     )
     completed_recipients = {
@@ -203,10 +213,9 @@ def test_workspace_task_project_and_event_email_triggers(
     }
     assert completed_recipients == {
         "wsowner@example.com": "project_completed",
-        "wsadmin@example.com": "project_completed",
     }
 
-    # 4. Events: invite member -> update event -> delete event queues cancelled emails
+    # 4. Events: invite member -> update event -> archive event queues cancelled emails
     provider.sent_messages.clear()
     evt_start = datetime.now(UTC) + timedelta(days=3)
     evt_end = evt_start + timedelta(hours=1)
@@ -252,7 +261,14 @@ def test_workspace_task_project_and_event_email_triggers(
             f"/api/v1/events/{event_id}",
             headers=_headers(owner["access_token"]),
         ).status_code
-        == 204
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/events/{event_id}/archive",
+            headers=_headers(owner["access_token"]),
+        ).status_code
+        == 200
     )
     assert [
         (m.recipient, m.email_type) for m in provider.sent_messages
@@ -389,11 +405,18 @@ def test_email_preferences_and_scheduled_reminders_deduplication(
             "workspace_id": ws_id,
             "title": "Already Done",
             "assignee_id": assignee["user"]["id"],
-            "status": "completed",
+            "status": "in_progress",
             "due_date": (base_now + timedelta(minutes=20)).isoformat(),
         },
         headers=_headers(owner["access_token"]),
     ).json()
+    completed_res = client.patch(
+        f"/api/v1/tasks/{completed_task['id']}",
+        json={"status": "completed"},
+        headers=_headers(owner["access_token"]),
+    )
+    assert completed_res.status_code == 200
+    completed_task = completed_res.json()
     assert completed_task["status"] == "completed"
 
     proj_due_tomorrow = (base_now + timedelta(days=1)).date().isoformat()

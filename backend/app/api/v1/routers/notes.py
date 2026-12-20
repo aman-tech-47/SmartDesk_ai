@@ -32,6 +32,7 @@ def get_notes(
     event_id: UUID | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
     _: WorkspaceMember = Depends(require_workspace_member),
     db: Session = Depends(get_db),
 ) -> NoteListResponse:
@@ -39,6 +40,7 @@ def get_notes(
     return list_notes(
         db,
         workspace_id,
+        current_user,
         search=search,
         project_id=project_id,
         event_id=event_id,

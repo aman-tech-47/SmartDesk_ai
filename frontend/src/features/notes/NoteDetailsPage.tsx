@@ -1,6 +1,8 @@
 import { ArrowLeft, Pencil, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { useWorkspace } from "../../app/WorkspaceContext";
+import { usePermissionErrorHandler, usePermissions } from "../../app/permissions";
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
 import { ApiError } from "../../services/apiClient";
@@ -11,6 +13,9 @@ import { NoteFormModal } from "./NoteFormModal";
 export function NoteDetailsPage() {
   const { noteId } = useParams<{ noteId: string }>();
   const navigate = useNavigate();
+  const { activeWorkspace } = useWorkspace();
+  const { role, canEditNote, canDeleteNote } = usePermissions();
+  const permissionError = usePermissionErrorHandler();
 
   const [note, setNote] = useState<Note | null>(null);
   const [loading, setLoading] = useState(true);
@@ -43,7 +48,7 @@ export function NoteDetailsPage() {
   }, [loadNote]);
 
   const handleDelete = async () => {
-    if (!note) return;
+    if (!note || !canDeleteNote(note)) return;
     if (!window.confirm(`Delete note "${note.title}"? This cannot be undone.`)) {
       return;
     }
@@ -52,10 +57,24 @@ export function NoteDetailsPage() {
       await noteApi.remove(note.id);
       navigate("/app/notes", { replace: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete note.");
+      setError(permissionError(err, "Could not delete note."));
       setDeleting(false);
     }
   };
+
+  if (role === "viewer") {
+    return (
+      <div className="card" style={{ maxWidth: 540 }}>
+        <h1 className="page-title">Notes are not available</h1>
+        <p className="page-description" style={{ marginBottom: 16 }}>
+          Viewers cannot view or manage notes in this workspace.
+        </p>
+        <Link to="/app/dashboard" className="btn btn-primary">
+          Back to Dashboard
+        </Link>
+      </div>
+    );
+  }
 
   if (loading) return <LoadingState label="Loading note..." />;
 
@@ -106,26 +125,32 @@ export function NoteDetailsPage() {
           </p>
         </div>
 
-        <div className="page-header-actions">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => setEditOpen(true)}
-            disabled={deleting}
-          >
-            <Pencil size={15} aria-hidden="true" />
-            <span>Edit Note</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={() => void handleDelete()}
-            disabled={deleting}
-          >
-            <Trash2 size={15} aria-hidden="true" />
-            <span>Delete</span>
-          </button>
-        </div>
+        {(canEditNote(note) || canDeleteNote(note)) && (
+          <div className="page-header-actions">
+            {canEditNote(note) && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setEditOpen(true)}
+                disabled={deleting}
+              >
+                <Pencil size={15} aria-hidden="true" />
+                <span>Edit Note</span>
+              </button>
+            )}
+            {canDeleteNote(note) && (
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => void handleDelete()}
+                disabled={deleting}
+              >
+                <Trash2 size={15} aria-hidden="true" />
+                <span>Delete</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {feedback && (
@@ -142,6 +167,11 @@ export function NoteDetailsPage() {
       )}
 
       {error && <ErrorAlert message={error} />}
+      {activeWorkspace && !canEditNote(note) && !canDeleteNote(note) && (
+        <div className="text-muted-sm" style={{ marginBottom: 14 }}>
+          Only the note creator can edit or delete this note.
+        </div>
+      )}
 
       <div className="task-detail-grid">
         <div className="card">
@@ -188,16 +218,18 @@ export function NoteDetailsPage() {
         </div>
       </div>
 
-      <NoteFormModal
-        isOpen={editOpen}
-        workspaceId={note.workspace_id}
-        note={note}
-        onClose={() => setEditOpen(false)}
-        onSaved={(updated) => {
-          setNote(updated);
-          setFeedback("Note updated.");
-        }}
-      />
+      {canEditNote(note) && (
+        <NoteFormModal
+          isOpen={editOpen}
+          workspaceId={note.workspace_id}
+          note={note}
+          onClose={() => setEditOpen(false)}
+          onSaved={(updated) => {
+            setNote(updated);
+            setFeedback("Note updated.");
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -154,7 +154,7 @@ def test_task_crud_validation_and_workspace_isolation(
     assert full_task["assignee"]["user_id"] == member_auth["user"]["id"]
     assert full_task["is_overdue"] is True
 
-    # Member can fetch task detail; outsider gets 403; unknown id gets 404
+    # Member can fetch task detail; outsider and unknown ids both get 404
     assert (
         client.get(
             f"/api/v1/tasks/{full_task['id']}", headers=member_headers
@@ -165,13 +165,25 @@ def test_task_crud_validation_and_workspace_isolation(
         client.get(
             f"/api/v1/tasks/{full_task['id']}", headers=outsider_headers
         ).status_code
-        == 403
+        == 404
     )
     assert (
         client.get(f"/api/v1/tasks/{uuid4()}", headers=owner_headers).status_code == 404
     )
 
-    # Patch task: mark completed -> is_overdue becomes False; clear assignee & due_date
+    # Assignee member can change status but cannot edit details or reassign
+    assert client.patch(
+        f"/api/v1/tasks/{full_task['id']}",
+        json={"title": "Assignee edit"},
+        headers=member_headers,
+    ).status_code == 403
+    assert client.patch(
+        f"/api/v1/tasks/{full_task['id']}",
+        json={"assignee_id": None},
+        headers=member_headers,
+    ).status_code == 403
+
+    # Patch task as owner: mark completed -> is_overdue becomes False; clear assignee & due_date
     patch_res = client.patch(
         f"/api/v1/tasks/{full_task['id']}",
         json={
@@ -179,7 +191,7 @@ def test_task_crud_validation_and_workspace_isolation(
             "assignee_id": None,
             "due_date": None,
         },
-        headers=member_headers,
+        headers=owner_headers,
     )
     assert patch_res.status_code == 200
     patched = patch_res.json()
@@ -195,25 +207,25 @@ def test_task_crud_validation_and_workspace_isolation(
             json={"status": "blocked"},
             headers=outsider_headers,
         ).status_code
-        == 403
+        == 404
     )
     assert (
         client.delete(
             f"/api/v1/tasks/{minimal_task['id']}", headers=outsider_headers
         ).status_code
-        == 403
+        == 404
     )
 
-    # Owner deletes task -> 204 then 404
+    # Tasks cannot be deleted by any role
     del_res = client.delete(
         f"/api/v1/tasks/{minimal_task['id']}", headers=owner_headers
     )
-    assert del_res.status_code == 204
+    assert del_res.status_code == 403
     assert (
         client.get(
             f"/api/v1/tasks/{minimal_task['id']}", headers=owner_headers
         ).status_code
-        == 404
+        == 200
     )
 
 
@@ -285,8 +297,19 @@ def test_task_filters_pagination_and_dashboard_summary(
     ]
 
     for item in tasks_to_create:
-        res = client.post("/api/v1/tasks", json=item, headers=owner_headers)
+        payload = dict(item)
+        mark_completed = payload.get("status") == "completed"
+        if mark_completed:
+            payload["status"] = "in_progress"
+        res = client.post("/api/v1/tasks", json=payload, headers=owner_headers)
         assert res.status_code == 201
+        if mark_completed:
+            completed_res = client.patch(
+                f"/api/v1/tasks/{res.json()['id']}",
+                json={"status": "completed"},
+                headers=owner_headers,
+            )
+            assert completed_res.status_code == 200
 
     # Search filter
     search_res = client.get(

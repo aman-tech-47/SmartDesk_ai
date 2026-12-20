@@ -6,7 +6,10 @@ from fastapi import HTTPException, status
 from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.permissions import Capability
+from app.models.event import Event
 from app.models.note import Note
+from app.models.notification import NotificationType
 from app.models.project import Project, ProjectMember, ProjectStatus
 from app.models.task import Task, TaskStatus
 from app.models.user import User
@@ -18,10 +21,16 @@ from app.schemas.project import (
     ProjectResponse,
     ProjectUpdateRequest,
 )
+from app.services.audit_service import record_audit
+from app.services.authorization import ensure_membership, ensure_workspace_capability
 from app.services.email import EmailService
 from app.services.email.formatting import format_date_label
+from app.services.locking import acquire_sqlite_write_lock
+from app.services.notification_service import (
+    authorized_email_recipient_ids,
+    notify_users,
+)
 from app.services.task_service import (
-    ensure_membership,
     ensure_utc,
     serialize_task,
     task_load_options,
@@ -31,11 +40,20 @@ from app.services.task_service import (
 
 
 def project_task_stats_map(
-    db: Session, project_ids: list[UUID]
+    db: Session,
+    project_ids: list[UUID],
+    *,
+    workspace_id: UUID | None = None,
 ) -> dict[UUID, tuple[int, int]]:
     """Return {project_id: (total_tasks, completed_tasks)} in one aggregated query."""
     if not project_ids:
         return {}
+    conditions = [
+        Task.project_id.in_(project_ids),
+        Task.archived_at.is_(None),
+    ]
+    if workspace_id is not None:
+        conditions.append(Task.workspace_id == workspace_id)
     rows = db.execute(
         select(
             Task.project_id,
@@ -44,7 +62,7 @@ def project_task_stats_map(
                 func.sum(case((Task.status == TaskStatus.COMPLETED, 1), else_=0)), 0
             ),
         )
-        .where(Task.project_id.in_(project_ids))
+        .where(*conditions)
         .group_by(Task.project_id)
     ).all()
     return {
@@ -78,6 +96,8 @@ def serialize_project(
         completed_tasks=completed_tasks,
         progress_percent=progress_percent,
         created_by=user_summary(project.created_by),
+        is_archived=project.archived_at is not None,
+        archived_at=ensure_utc(project.archived_at),
         created_at=ensure_utc(project.created_at) or now,
         updated_at=ensure_utc(project.updated_at) or now,
     )
@@ -90,12 +110,32 @@ def _project_load_options():
     )
 
 
-def _load_project_or_404(db: Session, project_id: UUID) -> Project:
-    project = db.scalar(
+def _load_project_for_user_or_404(
+    db: Session,
+    project_id: UUID,
+    current_user: User,
+    *,
+    for_update: bool = False,
+) -> Project:
+    """Load a project only when the user belongs to its workspace (else 404)."""
+    statement = (
         select(Project)
+        .join(
+            WorkspaceMember,
+            WorkspaceMember.workspace_id == Project.workspace_id,
+        )
         .options(*_project_load_options())
-        .where(Project.id == project_id)
+        .where(
+            Project.id == project_id,
+            WorkspaceMember.user_id == current_user.id,
+        )
     )
+    if for_update:
+        acquire_sqlite_write_lock(db, Project, project_id)
+        statement = statement.with_for_update(of=Project).execution_options(
+            populate_existing=True
+        )
+    project = db.scalar(statement)
     if project is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -107,6 +147,7 @@ def _load_project_or_404(db: Session, project_id: UUID) -> Project:
 def list_projects(
     db: Session,
     workspace_id: UUID,
+    current_user: User,
     *,
     search: str | None = None,
     status_filter: ProjectStatus | None = None,
@@ -114,14 +155,30 @@ def list_projects(
     page_size: int = 20,
 ) -> ProjectListResponse:
     """List paginated projects in a workspace with derived task progress."""
+    membership = ensure_membership(db, workspace_id, current_user.id)
+    is_owner = membership.role == WorkspaceRole.OWNER
     conditions = [Project.workspace_id == workspace_id]
     if search and search.strip():
         pattern = f"%{search.strip()}%"
         conditions.append(
             or_(Project.name.ilike(pattern), Project.description.ilike(pattern))
         )
-    if status_filter is not None:
-        conditions.append(Project.status == status_filter)
+    if status_filter == ProjectStatus.ARCHIVED:
+        if not is_owner:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the workspace owner can view archived projects.",
+            )
+        conditions.append(Project.archived_at.is_not(None))
+    else:
+        conditions.extend(
+            [
+                Project.archived_at.is_(None),
+                Project.status != ProjectStatus.ARCHIVED,
+            ]
+        )
+        if status_filter is not None:
+            conditions.append(Project.status == status_filter)
 
     total = db.scalar(select(func.count(Project.id)).where(*conditions)) or 0
     total_pages = max(1, ceil(total / page_size)) if total > 0 else 1
@@ -139,7 +196,9 @@ def list_projects(
         .limit(page_size)
     ).all()
 
-    stats_map = project_task_stats_map(db, [project.id for project in rows])
+    stats_map = project_task_stats_map(
+        db, [project.id for project in rows], workspace_id=workspace_id
+    )
     return ProjectListResponse(
         items=[serialize_project(project, stats_map) for project in rows],
         total=total,
@@ -153,7 +212,9 @@ def create_project(
     db: Session, current_user: User, payload: ProjectCreateRequest
 ) -> ProjectResponse:
     """Create a project and link validated workspace members."""
-    ensure_membership(db, payload.workspace_id, current_user.id)
+    ensure_workspace_capability(
+        db, payload.workspace_id, current_user.id, Capability.PROJECT_CREATE
+    )
     member_ids = validate_workspace_user_ids(
         db, payload.workspace_id, payload.member_ids, label="Project members"
     )
@@ -169,12 +230,56 @@ def create_project(
     )
     db.add(project)
     db.flush()
+    record_audit(
+        db,
+        workspace_id=payload.workspace_id,
+        actor_id=current_user.id,
+        action="project.created",
+        entity_type="project",
+        entity_id=str(project.id),
+        summary=f'Created project "{project.name}"',
+    )
 
     for user_id in member_ids:
         db.add(ProjectMember(project_id=project.id, user_id=user_id))
 
+    initial_member_ids = [uid for uid in member_ids if uid != current_user.id]
+    if initial_member_ids:
+        initial_members = {
+            user.id: user
+            for user in db.scalars(
+                select(User).where(User.id.in_(initial_member_ids))
+            ).all()
+        }
+        for member_id in initial_member_ids:
+            member = initial_members.get(member_id)
+            member_name = member.full_name if member is not None else "a member"
+            record_audit(
+                db,
+                workspace_id=payload.workspace_id,
+                actor_id=current_user.id,
+                action="project.member_added",
+                entity_type="project",
+                entity_id=str(project.id),
+                summary=f'Added {member_name} to project "{project.name}"',
+                details=f"Member: {member_name}",
+            )
+
+    notify_users(
+        db,
+        workspace_id=payload.workspace_id,
+        user_ids=member_ids,
+        notification_type=NotificationType.PROJECT_MEMBER_ADDED,
+        title=f"Added to project: {payload.name}",
+        message=f"{current_user.full_name} added you to project \"{payload.name}\".",
+        related_entity_type="project",
+        related_entity_id=str(project.id),
+        exclude_user_ids=[current_user.id],
+        dedupe_key_prefix=f"project-member-added:{project.id}:created",
+    )
+
     db.commit()
-    loaded = _load_project_or_404(db, project.id)
+    loaded = _load_project_for_user_or_404(db, project.id, current_user)
     workspace = db.get(Workspace, loaded.workspace_id)
     workspace_name = workspace.name if workspace else "Workspace"
     due_label = format_date_label(loaded.due_date)
@@ -186,6 +291,9 @@ def create_project(
             member_user is not None
             and member_user.is_active
             and member_user.id != current_user.id
+            and authorized_email_recipient_ids(
+                db, loaded.workspace_id, [member_user.id]
+            )
         ):
             mail = email_service.build_project_assigned_email(
                 recipient_name=member_user.full_name,
@@ -202,6 +310,9 @@ def create_project(
                 rendered=mail,
                 category="project",
                 user_id=member_user.id,
+                idempotency_key=(
+                    f"project-assigned:{loaded.id}:{member_user.id}"
+                ),
             )
 
     return serialize_project(loaded, {})
@@ -211,23 +322,37 @@ def get_project_detail(
     db: Session, project_id: UUID, current_user: User
 ) -> ProjectDetailResponse:
     """Fetch a single project with members and linked tasks."""
-    project = _load_project_or_404(db, project_id)
-    ensure_membership(db, project.workspace_id, current_user.id)
+    project = _load_project_for_user_or_404(db, project_id, current_user)
+    membership = ensure_membership(db, project.workspace_id, current_user.id)
+    if project.archived_at is not None and membership.role != WorkspaceRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the workspace owner can view archived projects.",
+        )
 
+    task_conditions = [
+        Task.project_id == project.id,
+        Task.workspace_id == project.workspace_id,
+    ]
+    if project.archived_at is None:
+        task_conditions.append(Task.archived_at.is_(None))
     tasks = db.scalars(
         select(Task)
         .options(*task_load_options())
-        .where(Task.project_id == project.id)
+        .where(*task_conditions)
         .order_by(Task.due_date.is_(None), Task.due_date.asc(), Task.created_at.desc())
     ).all()
 
     now_utc = datetime.now(UTC)
-    completed_count = sum(1 for task in tasks if task.status == TaskStatus.COMPLETED)
-    stats_map = {project.id: (len(tasks), completed_count)}
+    active_tasks = [task for task in tasks if task.archived_at is None]
+    completed_count = sum(
+        1 for task in active_tasks if task.status == TaskStatus.COMPLETED
+    )
+    stats_map = {project.id: (len(active_tasks), completed_count)}
     base = serialize_project(project, stats_map)
     return ProjectDetailResponse(
         **base.model_dump(),
-        tasks=[serialize_task(task, now_utc) for task in tasks],
+        tasks=[serialize_task(task, now_utc, db=db) for task in tasks],
     )
 
 
@@ -235,10 +360,35 @@ def update_project(
     db: Session, project_id: UUID, current_user: User, payload: ProjectUpdateRequest
 ) -> ProjectResponse:
     """Partially update a project, validating dates and member workspace membership."""
-    project = _load_project_or_404(db, project_id)
-    ensure_membership(db, project.workspace_id, current_user.id)
-
+    project = _load_project_for_user_or_404(
+        db, project_id, current_user, for_update=True
+    )
+    membership = ensure_membership(db, project.workspace_id, current_user.id)
+    role = membership.role
     fields = payload.model_fields_set
+    if project.archived_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Archived projects cannot be modified. Restore the project first.",
+        )
+    if role not in (WorkspaceRole.OWNER, WorkspaceRole.ADMIN):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to modify projects.",
+        )
+    if role == WorkspaceRole.ADMIN and (fields - {"member_ids", "status"}):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the workspace owner can edit project details.",
+        )
+    if "status" in fields and payload.status == ProjectStatus.ARCHIVED:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Use the archive action to archive a project.",
+        )
+
+    previous_updated = ensure_utc(project.updated_at)
+    state_key = previous_updated.isoformat() if previous_updated else "unknown"
     previous_status = project.status
     previous_name = project.name
     previous_description = project.description
@@ -289,10 +439,133 @@ def update_project(
         for user_id in member_ids:
             project.members.append(ProjectMember(project_id=project.id, user_id=user_id))
 
+    current_member_ids = {m.user_id for m in project.members}
+    added_notification_ids = sorted(
+        current_member_ids - previous_member_ids - {current_user.id}, key=str
+    )
+    if added_notification_ids:
+        notify_users(
+            db,
+            workspace_id=project.workspace_id,
+            user_ids=added_notification_ids,
+            notification_type=NotificationType.PROJECT_MEMBER_ADDED,
+            title=f"Added to project: {project.name}",
+            message=(
+                f"{current_user.full_name} added you to project "
+                f"\"{project.name}\"."
+            ),
+            related_entity_type="project",
+            related_entity_id=str(project.id),
+            exclude_user_ids=[current_user.id],
+            dedupe_key_prefix=f"project-member-added:{project.id}:{state_key}",
+        )
+
+    if previous_status != project.status:
+        project_recipients = list(current_member_ids)
+        if project.created_by_id is not None:
+            project_recipients.append(project.created_by_id)
+        if project.status == ProjectStatus.COMPLETED:
+            notify_users(
+                db,
+                workspace_id=project.workspace_id,
+                user_ids=project_recipients,
+                notification_type=NotificationType.PROJECT_COMPLETED,
+                title=f"Project completed: {project.name}",
+                message=(
+                    f"{current_user.full_name} completed project "
+                    f"\"{project.name}\"."
+                ),
+                related_entity_type="project",
+                related_entity_id=str(project.id),
+                exclude_user_ids=[current_user.id],
+                dedupe_key_prefix=f"project-completed:{project.id}:{state_key}",
+            )
+        else:
+            notify_users(
+                db,
+                workspace_id=project.workspace_id,
+                user_ids=project_recipients,
+                notification_type=NotificationType.PROJECT_STATUS_CHANGED,
+                title=f"Project status changed: {project.name}",
+                message=(
+                    f"{current_user.full_name} changed the status of "
+                    f"\"{project.name}\" from {previous_status.value} "
+                    f"to {project.status.value}."
+                ),
+                related_entity_type="project",
+                related_entity_id=str(project.id),
+                exclude_user_ids=[current_user.id],
+                dedupe_key_prefix=f"project-status-changed:{project.id}:{state_key}",
+            )
+
+    audit_changes: list[str] = []
+    if project.name != previous_name:
+        audit_changes.append("name")
+    if project.description != previous_description:
+        audit_changes.append("description")
+    if project.start_date != previous_start:
+        audit_changes.append("start date")
+    if project.due_date != previous_due:
+        audit_changes.append("due date")
+    if project.status != previous_status:
+        audit_changes.append(f"status changed to {project.status.value}")
+    if audit_changes:
+        record_audit(
+            db,
+            workspace_id=project.workspace_id,
+            actor_id=current_user.id,
+            action="project.updated",
+            entity_type="project",
+            entity_id=str(project.id),
+            summary=f'Updated project "{project.name}"',
+            details="; ".join(audit_changes),
+        )
+
+    added_audit_member_ids = sorted(
+        current_member_ids - previous_member_ids, key=str
+    )
+    removed_audit_member_ids = sorted(
+        previous_member_ids - current_member_ids, key=str
+    )
+    changed_audit_member_ids = added_audit_member_ids + removed_audit_member_ids
+    if changed_audit_member_ids:
+        changed_members = {
+            user.id: user
+            for user in db.scalars(
+                select(User).where(User.id.in_(changed_audit_member_ids))
+            ).all()
+        }
+        for member_id in added_audit_member_ids:
+            member = changed_members.get(member_id)
+            member_name = member.full_name if member is not None else "a member"
+            record_audit(
+                db,
+                workspace_id=project.workspace_id,
+                actor_id=current_user.id,
+                action="project.member_added",
+                entity_type="project",
+                entity_id=str(project.id),
+                summary=f'Added {member_name} to project "{project.name}"',
+                details=f"Member: {member_name}",
+            )
+        for member_id in removed_audit_member_ids:
+            member = changed_members.get(member_id)
+            member_name = member.full_name if member is not None else "a member"
+            record_audit(
+                db,
+                workspace_id=project.workspace_id,
+                actor_id=current_user.id,
+                action="project.member_removed",
+                entity_type="project",
+                entity_id=str(project.id),
+                summary=f'Removed {member_name} from project "{project.name}"',
+                details=f"Member: {member_name}",
+            )
+
     db.add(project)
     db.commit()
 
-    refreshed = _load_project_or_404(db, project.id)
+    refreshed = _load_project_for_user_or_404(db, project.id, current_user)
     workspace = db.get(Workspace, refreshed.workspace_id)
     workspace_name = workspace.name if workspace else "Workspace"
     email_service = EmailService()
@@ -306,6 +579,9 @@ def update_project(
             and member_user.is_active
             and member_user.id not in previous_member_ids
             and member_user.id != current_user.id
+            and authorized_email_recipient_ids(
+                db, refreshed.workspace_id, [member_user.id]
+            )
         ):
             added_member_ids.add(member_user.id)
             assign_mail = email_service.build_project_assigned_email(
@@ -323,6 +599,10 @@ def update_project(
                 rendered=assign_mail,
                 category="project",
                 user_id=member_user.id,
+                idempotency_key=(
+                    f"project-assigned:{refreshed.id}:{state_key}:"
+                    f"{member_user.id}"
+                ),
             )
 
     completed_recipients: set[UUID] = set()
@@ -355,6 +635,16 @@ def update_project(
             ):
                 recipient_map[admin_user.id] = admin_user
 
+        allowed_ids = set(
+            authorized_email_recipient_ids(
+                db, refreshed.workspace_id, list(recipient_map.keys())
+            )
+        )
+        recipient_map = {
+            uid: user
+            for uid, user in recipient_map.items()
+            if uid in allowed_ids
+        }
         for uid, recipient_user in recipient_map.items():
             completed_recipients.add(uid)
             comp_mail = email_service.build_project_completed_email(
@@ -370,6 +660,9 @@ def update_project(
                 rendered=comp_mail,
                 category="project",
                 user_id=uid,
+                idempotency_key=(
+                    f"project-completed:{refreshed.id}:{state_key}:{uid}"
+                ),
             )
 
     change_notes: list[str] = []
@@ -405,6 +698,16 @@ def update_project(
             ):
                 update_recipients[member_user.id] = member_user
 
+        allowed_ids = set(
+            authorized_email_recipient_ids(
+                db, refreshed.workspace_id, list(update_recipients.keys())
+            )
+        )
+        update_recipients = {
+            uid: user
+            for uid, user in update_recipients.items()
+            if uid in allowed_ids
+        }
         summary = "; ".join(change_notes)
         for uid, recipient_user in update_recipients.items():
             upd_mail = email_service.build_project_update_email(
@@ -421,23 +724,103 @@ def update_project(
                 rendered=upd_mail,
                 category="project",
                 user_id=uid,
+                idempotency_key=(
+                    f"project-updated:{refreshed.id}:{state_key}:{uid}"
+                ),
             )
 
-    stats_map = project_task_stats_map(db, [refreshed.id])
+    stats_map = project_task_stats_map(
+        db, [refreshed.id], workspace_id=refreshed.workspace_id
+    )
     return serialize_project(refreshed, stats_map)
 
 
-def delete_project(db: Session, project_id: UUID, current_user: User) -> None:
-    """Delete a project while retaining and unlinking its linked tasks."""
-    project = _load_project_or_404(db, project_id)
-    ensure_membership(db, project.workspace_id, current_user.id)
+def archive_project(
+    db: Session, project_id: UUID, current_user: User
+) -> ProjectResponse:
+    """Archive a project and its linked tasks (owner only)."""
+    project = _load_project_for_user_or_404(
+        db, project_id, current_user, for_update=True
+    )
+    ensure_workspace_capability(
+        db, project.workspace_id, current_user.id, Capability.PROJECT_ARCHIVE
+    )
+    if project.archived_at is None:
+        archived_at = datetime.now(UTC)
+        project.archived_at = archived_at
+        db.execute(
+            update(Task)
+            .where(Task.project_id == project.id, Task.archived_at.is_(None))
+            .values(archived_at=archived_at)
+        )
+        record_audit(
+            db,
+            workspace_id=project.workspace_id,
+            actor_id=current_user.id,
+            action="project.archived",
+            entity_type="project",
+            entity_id=str(project.id),
+            summary=f'Archived project "{project.name}"',
+        )
+        db.add(project)
+        db.commit()
 
-    # Explicitly unlink tasks and notes so SQLite and PostgreSQL behave identically.
-    db.execute(
-        update(Task).where(Task.project_id == project.id).values(project_id=None)
+    refreshed = _load_project_for_user_or_404(db, project.id, current_user)
+    stats = project_task_stats_map(
+        db, [refreshed.id], workspace_id=refreshed.workspace_id
     )
-    db.execute(
-        update(Note).where(Note.project_id == project.id).values(project_id=None)
+    return serialize_project(refreshed, stats)
+
+
+def restore_project(
+    db: Session, project_id: UUID, current_user: User
+) -> ProjectResponse:
+    """Restore a project and linked tasks not archived by another parent (owner only)."""
+    project = _load_project_for_user_or_404(
+        db, project_id, current_user, for_update=True
     )
-    db.delete(project)
-    db.commit()
+    ensure_workspace_capability(
+        db, project.workspace_id, current_user.id, Capability.PROJECT_ARCHIVE
+    )
+    if project.archived_at is not None:
+        project.archived_at = None
+        archived_event_ids = set(
+            db.scalars(select(Event.id).where(Event.archived_at.is_not(None))).all()
+        )
+        linked_tasks = db.scalars(
+            select(Task).where(
+                Task.project_id == project.id,
+                Task.archived_at.is_not(None),
+            )
+        ).all()
+        for task in linked_tasks:
+            if task.event_id is not None and task.event_id in archived_event_ids:
+                continue
+            task.archived_at = None
+            db.add(task)
+        record_audit(
+            db,
+            workspace_id=project.workspace_id,
+            actor_id=current_user.id,
+            action="project.restored",
+            entity_type="project",
+            entity_id=str(project.id),
+            summary=f'Restored project "{project.name}"',
+        )
+        db.add(project)
+        db.commit()
+
+    refreshed = _load_project_for_user_or_404(db, project.id, current_user)
+    stats = project_task_stats_map(
+        db, [refreshed.id], workspace_id=refreshed.workspace_id
+    )
+    return serialize_project(refreshed, stats)
+
+
+def delete_project(db: Session, project_id: UUID, current_user: User) -> None:
+    """Projects can never be deleted by any role."""
+    _load_project_for_user_or_404(db, project_id, current_user)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Projects cannot be deleted.",
+    )

@@ -160,17 +160,17 @@ def test_team_invitations_roles_removal_and_notifications(
         "/api/v1/notifications?unread_only=true", headers=teammate_headers
     )
     assert unread_res.status_code == 200
-    assert unread_res.json()["unread_count"] == 2
+    assert unread_res.json()["unread_count"] == 3
     task_notif = unread_res.json()["items"][0]
     assert task_notif["type"] == "task_assigned"
 
-    # Outsider cannot mark teammate's notification read
+    # Outsider gets the same not-found response as a missing notification
     assert (
         client.patch(
             f"/api/v1/notifications/{task_notif['id']}/read",
             headers=outsider_headers,
         ).status_code
-        == 403
+        == 404
     )
 
     # Teammate marks single notification read, then marks all read
@@ -187,7 +187,7 @@ def test_team_invitations_roles_removal_and_notifications(
         headers=teammate_headers,
     )
     assert read_all.status_code == 200
-    assert read_all.json()["marked_count"] == 1
+    assert read_all.json()["marked_count"] == 2
 
     # Pending invitation can be created & revoked
     pending_res = client.post(
@@ -359,18 +359,30 @@ def test_calendar_and_notes_crud_filtering_and_unlink(client: TestClient) -> Non
     assert patch_note.status_code == 200
     assert patch_note.json()["title"] == "Updated Sync Minutes"
 
-    # Deleting event unlinks note instead of deleting note
+    # Events cannot be deleted; archiving preserves the note link
     assert (
         client.delete(
             f"/api/v1/events/{event['id']}", headers=owner_headers
         ).status_code
-        == 204
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/events/{event['id']}/archive", headers=owner_headers
+        ).status_code
+        == 200
     )
     note_after = client.get(
         f"/api/v1/notes/{note['id']}", headers=owner_headers
     ).json()
-    assert note_after["event"] is None
+    assert note_after["event"]["id"] == event["id"]
     assert note_after["project"]["id"] == project["id"]
+    assert (
+        client.post(
+            f"/api/v1/events/{event['id']}/restore", headers=owner_headers
+        ).status_code
+        == 200
+    )
 
     # Delete note
     assert (

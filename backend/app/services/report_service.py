@@ -45,7 +45,7 @@ def _task_report_conditions(
     start_dt: datetime | None,
     end_dt: datetime | None,
 ) -> list:
-    conditions = [Task.workspace_id == workspace_id]
+    conditions = [Task.workspace_id == workspace_id, Task.archived_at.is_(None)]
     if member_id is not None:
         conditions.append(Task.assignee_id == member_id)
     if start_dt is not None:
@@ -126,6 +126,7 @@ def get_report_summary(
 
     project_conditions = [
         Project.workspace_id == workspace_id,
+        Project.archived_at.is_(None),
         Project.status != ProjectStatus.ARCHIVED,
     ]
     if member_id is not None:
@@ -147,10 +148,13 @@ def get_report_summary(
         )
         .limit(10)
     ).all()
-    project_stats = project_task_stats_map(db, [p.id for p in projects])
+    project_stats = project_task_stats_map(
+        db, [p.id for p in projects], workspace_id=workspace_id
+    )
 
     event_conditions = [
         Event.workspace_id == workspace_id,
+        Event.archived_at.is_(None),
         Event.ends_at >= now_utc,
     ]
     if member_id is not None:
@@ -175,7 +179,9 @@ def get_report_summary(
         .order_by(Event.starts_at.asc())
         .limit(10)
     ).all()
-    event_stats = event_task_stats_map(db, [e.id for e in events])
+    event_stats = event_task_stats_map(
+        db, [e.id for e in events], workspace_id=workspace_id
+    )
 
     return ReportSummaryResponse(
         workspace_id=workspace_id,
