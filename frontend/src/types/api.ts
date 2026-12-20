@@ -262,6 +262,8 @@ export interface EventQueryParams {
   page_size?: number;
 }
 
+export type DashboardRange = "today" | "week" | "month" | "all";
+
 export interface DashboardTaskCounts {
   total: number;
   todo: number;
@@ -271,12 +273,30 @@ export interface DashboardTaskCounts {
   overdue: number;
 }
 
+export interface DashboardOverviewCounts {
+  members: number;
+  active_projects: number;
+  upcoming_events: number;
+}
+
+export interface DashboardMyWork {
+  assigned: Task[];
+  created: Task[];
+  recently_completed: Task[];
+  overdue: Task[];
+  due_soon: Task[];
+}
+
 export interface DashboardSummary {
   workspace_id: string;
   counts: DashboardTaskCounts;
+  overview?: DashboardOverviewCounts;
+  my_work?: DashboardMyWork;
   upcoming_deadlines: Task[];
+  overdue_deadlines?: Task[];
   active_projects: Project[];
   upcoming_events: WorkspaceEvent[];
+  recent_activity?: AuditLog[];
 }
 
 export type CalendarItemType = "task" | "event";
@@ -461,6 +481,17 @@ export interface AuditLog {
   details: string | null;
   actor: TaskUserSummary | null;
   created_at: string;
+  resource_available?: boolean;
+}
+
+export interface AuditLogQueryParams {
+  workspace_id: string;
+  page?: number;
+  page_size?: number;
+  category?: string;
+  actor_id?: string;
+  from_date?: string;
+  to_date?: string;
 }
 
 export interface AuditLogListResponse {

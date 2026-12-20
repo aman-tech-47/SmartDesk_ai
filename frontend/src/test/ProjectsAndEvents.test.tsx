@@ -371,7 +371,9 @@ describe("SmartDesk Phase 3 Projects + Events", () => {
         <App />
       </MemoryRouter>
     );
-    expect(await screen.findByText("Active Projects")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Active Projects" })
+    ).toBeInTheDocument();
     expect(screen.getByText("Website Launch")).toBeInTheDocument();
     expect(screen.getByText("Launch Kickoff")).toBeInTheDocument();
   });

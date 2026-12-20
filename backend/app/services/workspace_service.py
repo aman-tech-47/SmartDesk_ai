@@ -340,6 +340,19 @@ def create_workspace_invitation(
     invited_user = db.scalar(
         select(User).where(func.lower(User.email) == normalized_email)
     )
+    invited_name = (
+        invited_user.full_name if invited_user is not None else "a new member"
+    )
+    record_audit(
+        db,
+        workspace_id=workspace.id,
+        actor_id=current_user.id,
+        action="workspace.member_invited",
+        entity_type="workspace_invite",
+        entity_id=str(invitation.id),
+        summary=f"Invited {invited_name} as {payload.role.value}",
+        details=f"Role: {payload.role.value}",
+    )
     if invited_user is not None and invited_user.is_active:
         notify_users(
             db,
@@ -725,6 +738,12 @@ def update_member_role(
         related_entity_id=str(workspace.id),
         exclude_user_ids=[actor.user_id],
     )
+    target_user_for_audit = db.get(User, target_user_id)
+    target_name = (
+        target_user_for_audit.full_name
+        if target_user_for_audit is not None
+        else "a member"
+    )
     record_audit(
         db,
         workspace_id=workspace.id,
@@ -733,9 +752,10 @@ def update_member_role(
         entity_type="user",
         entity_id=str(target_user_id),
         summary=(
-            f"Changed member role from {previous_role.value} to "
+            f"Changed {target_name}'s role from {previous_role.value} to "
             f"{payload.role.value}"
         ),
+        details=f"Role: {previous_role.value} -> {payload.role.value}",
     )
     db.commit()
     db.refresh(target_membership)

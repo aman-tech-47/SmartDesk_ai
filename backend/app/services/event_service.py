@@ -46,7 +46,10 @@ def event_task_stats_map(
     """Return {event_id: (total_tasks, completed_tasks)} in one aggregated query."""
     if not event_ids:
         return {}
-    conditions = [Task.event_id.in_(event_ids)]
+    conditions = [
+        Task.event_id.in_(event_ids),
+        Task.archived_at.is_(None),
+    ]
     if workspace_id is not None:
         conditions.append(Task.workspace_id == workspace_id)
     rows = db.execute(
@@ -254,6 +257,34 @@ def create_event(
     for user_id in participant_ids:
         db.add(EventParticipant(event_id=event.id, user_id=user_id))
 
+    initial_participant_ids = [
+        uid for uid in participant_ids if uid != current_user.id
+    ]
+    if initial_participant_ids:
+        initial_participants = {
+            user.id: user
+            for user in db.scalars(
+                select(User).where(User.id.in_(initial_participant_ids))
+            ).all()
+        }
+        for participant_id in initial_participant_ids:
+            participant = initial_participants.get(participant_id)
+            participant_name = (
+                participant.full_name if participant is not None else "a member"
+            )
+            record_audit(
+                db,
+                workspace_id=payload.workspace_id,
+                actor_id=current_user.id,
+                action="event.participant_added",
+                entity_type="event",
+                entity_id=str(event.id),
+                summary=(
+                    f'Added {participant_name} to event "{event.title}"'
+                ),
+                details=f"Participant: {participant_name}",
+            )
+
     notify_users(
         db,
         workspace_id=payload.workspace_id,
@@ -332,8 +363,11 @@ def get_event_detail(
     ).all()
 
     now_utc = datetime.now(UTC)
-    completed_count = sum(1 for task in tasks if task.status == TaskStatus.COMPLETED)
-    stats_map = {event.id: (len(tasks), completed_count)}
+    active_tasks = [task for task in tasks if task.archived_at is None]
+    completed_count = sum(
+        1 for task in active_tasks if task.status == TaskStatus.COMPLETED
+    )
+    stats_map = {event.id: (len(active_tasks), completed_count)}
     base = serialize_event(event, stats_map, now_utc)
     return EventDetailResponse(
         **base.model_dump(),
@@ -521,6 +555,57 @@ def update_event(
             summary=f'Updated event "{event.title}"',
             details="; ".join(audit_changes),
         )
+
+    added_audit_participant_ids = sorted(
+        current_participant_ids - previous_participant_ids, key=str
+    )
+    removed_audit_participant_ids = sorted(
+        previous_participant_ids - current_participant_ids, key=str
+    )
+    changed_audit_participant_ids = (
+        added_audit_participant_ids + removed_audit_participant_ids
+    )
+    if changed_audit_participant_ids:
+        changed_participants = {
+            user.id: user
+            for user in db.scalars(
+                select(User).where(User.id.in_(changed_audit_participant_ids))
+            ).all()
+        }
+        for participant_id in added_audit_participant_ids:
+            participant = changed_participants.get(participant_id)
+            participant_name = (
+                participant.full_name if participant is not None else "a member"
+            )
+            record_audit(
+                db,
+                workspace_id=event.workspace_id,
+                actor_id=current_user.id,
+                action="event.participant_added",
+                entity_type="event",
+                entity_id=str(event.id),
+                summary=(
+                    f'Added {participant_name} to event "{event.title}"'
+                ),
+                details=f"Participant: {participant_name}",
+            )
+        for participant_id in removed_audit_participant_ids:
+            participant = changed_participants.get(participant_id)
+            participant_name = (
+                participant.full_name if participant is not None else "a member"
+            )
+            record_audit(
+                db,
+                workspace_id=event.workspace_id,
+                actor_id=current_user.id,
+                action="event.participant_removed",
+                entity_type="event",
+                entity_id=str(event.id),
+                summary=(
+                    f'Removed {participant_name} from event "{event.title}"'
+                ),
+                details=f"Participant: {participant_name}",
+            )
 
     db.add(event)
     db.commit()
