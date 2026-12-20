@@ -177,9 +177,14 @@ export function AppShell() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [notificationToast, setNotificationToast] =
     useState<AppNotification | null>(null);
+  const [notificationError, setNotificationError] = useState<string | null>(
+    null
+  );
   const knownNotificationIdsRef = useRef<Set<string>>(new Set());
   const notificationsInitializedRef = useRef(false);
-  const notificationInFlightRef = useRef(false);
+  const notificationGenerationRef = useRef(0);
+  const notificationInFlightGenerationRef = useRef<number | null>(null);
+  const notificationFailureCountRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
 
   const topbarRef = useRef<HTMLElement>(null);
@@ -193,16 +198,31 @@ export function AppShell() {
   }, [mobileSearchOpen]);
 
   useEffect(() => {
+    notificationGenerationRef.current += 1;
+    notificationInFlightGenerationRef.current = null;
     knownNotificationIdsRef.current = new Set();
     notificationsInitializedRef.current = false;
+    notificationFailureCountRef.current = 0;
+    setRecentNotifications([]);
+    setUnreadCount(0);
+    setNotificationToast(null);
+    setNotificationError(null);
+    setNotifOpen(false);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
   }, [userId]);
 
   const loadNotifications = useCallback(
     async (options?: { toastNew?: boolean }) => {
-      if (!userId || notificationInFlightRef.current) return;
-      notificationInFlightRef.current = true;
+      if (!userId) return;
+      const generation = notificationGenerationRef.current;
+      if (notificationInFlightGenerationRef.current === generation) return;
+      notificationInFlightGenerationRef.current = generation;
       try {
         const data = await notificationApi.list({ page_size: 10 });
+        if (notificationGenerationRef.current !== generation) return;
         const known = knownNotificationIdsRef.current;
         const newItems = data.items.filter((item) => !known.has(item.id));
         data.items.forEach((item) => known.add(item.id));
@@ -221,12 +241,22 @@ export function AppShell() {
           }, 6000);
         }
         notificationsInitializedRef.current = true;
+        notificationFailureCountRef.current = 0;
+        setNotificationError(null);
         setRecentNotifications(data.items.slice(0, 5));
         setUnreadCount(data.unread_count);
       } catch {
-        // Ignore transient notification fetch failures in shell.
+        if (notificationGenerationRef.current !== generation) return;
+        notificationFailureCountRef.current += 1;
+        if (notificationFailureCountRef.current >= 2) {
+          setNotificationError(
+            "Could not load notifications. Check your connection and try again."
+          );
+        }
       } finally {
-        notificationInFlightRef.current = false;
+        if (notificationInFlightGenerationRef.current === generation) {
+          notificationInFlightGenerationRef.current = null;
+        }
       }
     },
     [userId]
@@ -239,6 +269,7 @@ export function AppShell() {
   useEffect(() => {
     if (!userId) return;
     const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
       void loadNotifications({ toastNew: true });
     }, 20000);
     const handleFocusOrVisible = () => {
@@ -839,6 +870,31 @@ export function AppShell() {
                       </Link>
                     </div>
                   </div>
+                  {notificationError && (
+                    <div
+                      className="notif-error"
+                      role="alert"
+                      style={{
+                        padding: "10px 12px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <span style={{ fontSize: "0.82rem" }}>
+                        {notificationError}
+                      </span>
+                      <button
+                        type="button"
+                        className="text-link"
+                        style={{ fontSize: "0.8rem" }}
+                        onClick={() => void loadNotifications()}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
                   {recentNotifications.length === 0 ? (
                     <p className="notif-empty">
                       No notifications yet. You&apos;re all caught up.

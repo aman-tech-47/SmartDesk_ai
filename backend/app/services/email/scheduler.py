@@ -24,7 +24,10 @@ from app.services.email.formatting import (
     format_event_schedule,
 )
 from app.services.email.service import EmailService
-from app.services.notification_service import notify_users
+from app.services.notification_service import (
+    authorized_email_recipient_ids,
+    notify_users,
+)
 
 logger = logging.getLogger("smartdesk.email.scheduler")
 
@@ -240,15 +243,21 @@ def run_scheduled_reminders(
             continue
         ws_name = workspace_names.get(task.workspace_id, "Workspace")
         due_label = format_datetime_label(due_utc) or ""
-        recipient = (
-            task.assignee
-            if task.assignee is not None and task.assignee.is_active
-            else (
-                task.created_by
-                if task.created_by is not None and task.created_by.is_active
-                else None
-            )
+        eligible_ids = authorized_email_recipient_ids(
+            db,
+            task.workspace_id,
+            [task.assignee_id, task.created_by_id],
+            task_notification=True,
         )
+        recipient = None
+        if eligible_ids:
+            recipient_id = eligible_ids[0]
+            if task.assignee is not None and task.assignee.id == recipient_id:
+                recipient = task.assignee
+            elif task.created_by is not None and task.created_by.id == recipient_id:
+                recipient = task.created_by
+            else:
+                recipient = db.get(User, recipient_id)
         if recipient is None:
             continue
 
@@ -429,6 +438,16 @@ def run_scheduled_reminders(
             for member in project.members:
                 if member.user is not None and member.user.is_active:
                     recipients[member.user.id] = member.user
+            allowed_ids = set(
+                authorized_email_recipient_ids(
+                    db, project.workspace_id, list(recipients.keys())
+                )
+            )
+            recipients = {
+                uid: user
+                for uid, user in recipients.items()
+                if uid in allowed_ids
+            }
 
             all_ok = True
             for uid, recipient_user in recipients.items():
@@ -516,6 +535,16 @@ def run_scheduled_reminders(
             for participant in event.participants:
                 if participant.user is not None and participant.user.is_active:
                     recipients[participant.user.id] = participant.user
+            allowed_ids = set(
+                authorized_email_recipient_ids(
+                    db, event.workspace_id, list(recipients.keys())
+                )
+            )
+            recipients = {
+                uid: user
+                for uid, user in recipients.items()
+                if uid in allowed_ids
+            }
 
             all_ok = True
             for uid, recipient_user in recipients.items():

@@ -26,7 +26,10 @@ from app.services.authorization import ensure_membership, ensure_workspace_capab
 from app.services.email import EmailService
 from app.services.email.formatting import format_date_label
 from app.services.locking import acquire_sqlite_write_lock
-from app.services.notification_service import notify_users
+from app.services.notification_service import (
+    authorized_email_recipient_ids,
+    notify_users,
+)
 from app.services.task_service import (
     ensure_utc,
     serialize_task,
@@ -263,6 +266,9 @@ def create_project(
             member_user is not None
             and member_user.is_active
             and member_user.id != current_user.id
+            and authorized_email_recipient_ids(
+                db, loaded.workspace_id, [member_user.id]
+            )
         ):
             mail = email_service.build_project_assigned_email(
                 recipient_name=member_user.full_name,
@@ -279,6 +285,9 @@ def create_project(
                 rendered=mail,
                 category="project",
                 user_id=member_user.id,
+                idempotency_key=(
+                    f"project-assigned:{loaded.id}:{member_user.id}"
+                ),
             )
 
     return serialize_project(loaded, {})
@@ -503,6 +512,9 @@ def update_project(
             and member_user.is_active
             and member_user.id not in previous_member_ids
             and member_user.id != current_user.id
+            and authorized_email_recipient_ids(
+                db, refreshed.workspace_id, [member_user.id]
+            )
         ):
             added_member_ids.add(member_user.id)
             assign_mail = email_service.build_project_assigned_email(
@@ -520,6 +532,10 @@ def update_project(
                 rendered=assign_mail,
                 category="project",
                 user_id=member_user.id,
+                idempotency_key=(
+                    f"project-assigned:{refreshed.id}:{state_key}:"
+                    f"{member_user.id}"
+                ),
             )
 
     completed_recipients: set[UUID] = set()
@@ -552,6 +568,16 @@ def update_project(
             ):
                 recipient_map[admin_user.id] = admin_user
 
+        allowed_ids = set(
+            authorized_email_recipient_ids(
+                db, refreshed.workspace_id, list(recipient_map.keys())
+            )
+        )
+        recipient_map = {
+            uid: user
+            for uid, user in recipient_map.items()
+            if uid in allowed_ids
+        }
         for uid, recipient_user in recipient_map.items():
             completed_recipients.add(uid)
             comp_mail = email_service.build_project_completed_email(
@@ -567,6 +593,9 @@ def update_project(
                 rendered=comp_mail,
                 category="project",
                 user_id=uid,
+                idempotency_key=(
+                    f"project-completed:{refreshed.id}:{state_key}:{uid}"
+                ),
             )
 
     change_notes: list[str] = []
@@ -602,6 +631,16 @@ def update_project(
             ):
                 update_recipients[member_user.id] = member_user
 
+        allowed_ids = set(
+            authorized_email_recipient_ids(
+                db, refreshed.workspace_id, list(update_recipients.keys())
+            )
+        )
+        update_recipients = {
+            uid: user
+            for uid, user in update_recipients.items()
+            if uid in allowed_ids
+        }
         summary = "; ".join(change_notes)
         for uid, recipient_user in update_recipients.items():
             upd_mail = email_service.build_project_update_email(
@@ -618,6 +657,9 @@ def update_project(
                 rendered=upd_mail,
                 category="project",
                 user_id=uid,
+                idempotency_key=(
+                    f"project-updated:{refreshed.id}:{state_key}:{uid}"
+                ),
             )
 
     stats_map = project_task_stats_map(
