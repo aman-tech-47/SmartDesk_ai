@@ -7,8 +7,15 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Link, useParams } from "react-router-dom";
+import { useAuth } from "../../app/AuthContext";
 import { useWorkspace } from "../../app/WorkspaceContext";
 import {
   allowedTaskStatusOptions,
@@ -18,15 +25,16 @@ import {
 import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
 import { ReadOnlyNotice } from "../../components/ui/PermissionNotice";
-import { formatAuditDateTime } from "../../features/audit/auditHelpers";
+import {
+  formatAuditDateTime,
+  getInitials,
+} from "../../features/audit/auditHelpers";
 import { ApiError } from "../../services/apiClient";
 import { auditApi } from "../../services/auditApi";
-import { labelApi } from "../../services/labelApi";
 import { taskApi } from "../../services/taskApi";
 import { workspaceApi } from "../../services/workspaceApi";
 import type {
   AuditLog,
-  Label,
   Task,
   TaskComment,
   TaskPriority,
@@ -47,12 +55,11 @@ const HISTORY_PAGE_SIZE = 10;
 
 export function TaskDetailsPage() {
   const { taskId } = useParams<{ taskId: string }>();
+  const { user } = useAuth();
   const { activeWorkspace } = useWorkspace();
   const {
     role,
     userId,
-    isOwner,
-    isAdmin,
     canEditTaskDetails,
     canChangeTaskStatus,
     canReassignTask,
@@ -61,7 +68,6 @@ export function TaskDetailsPage() {
 
   const [task, setTask] = useState<Task | null>(null);
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
-  const [labels, setLabels] = useState<Label[]>([]);
   const [workspaceTasks, setWorkspaceTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -72,14 +78,19 @@ export function TaskDetailsPage() {
 
   const [newChecklistTitle, setNewChecklistTitle] = useState("");
   const [dependsOnId, setDependsOnId] = useState("");
-  const [newLabelName, setNewLabelName] = useState("");
 
   const [comments, setComments] = useState<TaskComment[]>([]);
   const [commentsPage, setCommentsPage] = useState(1);
+  const [commentsTotal, setCommentsTotal] = useState(0);
   const [commentsTotalPages, setCommentsTotalPages] = useState(1);
   const [commentBody, setCommentBody] = useState("");
+  const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const [commentActionId, setCommentActionId] = useState<string | null>(null);
+  const [commentError, setCommentError] = useState<string | null>(null);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentBody, setEditingCommentBody] = useState("");
+  const commentLockRef = useRef(false);
+  const commentsEndRef = useRef<HTMLDivElement | null>(null);
 
   const [history, setHistory] = useState<AuditLog[]>([]);
   const [historyPage, setHistoryPage] = useState(1);
@@ -121,6 +132,8 @@ export function TaskDetailsPage() {
       if (!taskId) return;
       if (typeof taskApi.listComments !== "function") {
         setComments([]);
+        setCommentsTotal(0);
+        setCommentsTotalPages(1);
         return;
       }
       try {
@@ -130,9 +143,10 @@ export function TaskDetailsPage() {
         });
         if (!response) return;
         setComments(response.items);
+        setCommentsTotal(response.total);
         setCommentsTotalPages(response.total_pages);
       } catch {
-        setComments([]);
+        // Keep the current list on refresh errors so the page does not blank.
       }
     },
     [taskId, commentsPage]
@@ -178,18 +192,6 @@ export function TaskDetailsPage() {
       })
       .catch(() => {
         if (!cancelled) setMembers([]);
-      });
-    const labelRequest = Promise.resolve(
-      typeof labelApi.list === "function"
-        ? labelApi.list(workspaceId)
-        : { items: [] as Label[], total: 0 }
-    );
-    labelRequest
-      .then((res) => {
-        if (!cancelled) setLabels(res?.items ?? []);
-      })
-      .catch(() => {
-        if (!cancelled) setLabels([]);
       });
     const taskListRequest = Promise.resolve(
       typeof taskApi.list === "function"
@@ -291,83 +293,6 @@ export function TaskDetailsPage() {
     }
   };
 
-  const handleLabelToggle = async (labelId: string) => {
-    if (!task || !canEditTaskDetails(task)) return;
-    const currentIds = (task.labels ?? []).map((label) => label.id);
-    const nextIds = currentIds.includes(labelId)
-      ? currentIds.filter((id) => id !== labelId)
-      : [...currentIds, labelId];
-    setSaving(true);
-    setError(null);
-    setFeedback(null);
-    try {
-      const updated = await taskApi.update(task.id, { label_ids: nextIds });
-      setTask(updated);
-      setFeedback("Task labels updated.");
-      await refreshAfterChange();
-    } catch (err) {
-      setError(permissionError(err, "Could not update labels."));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleCreateLabel = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!task || !(isOwner || isAdmin)) return;
-    const cleaned = newLabelName.trim();
-    if (!cleaned) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await labelApi.create(task.workspace_id, { name: cleaned });
-      setNewLabelName("");
-      const res = await labelApi.list(task.workspace_id);
-      setLabels(res.items);
-      setFeedback(`Label "${cleaned}" created.`);
-    } catch (err) {
-      setError(permissionError(err, "Could not create label."));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleRenameLabel = async (label: Label) => {
-    if (!task || !(isOwner || isAdmin)) return;
-    const nextName = window.prompt("Rename label", label.name);
-    if (!nextName || !nextName.trim() || nextName.trim() === label.name) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await labelApi.update(label.id, { name: nextName.trim() });
-      const res = await labelApi.list(task.workspace_id);
-      setLabels(res.items);
-      await refreshAfterChange();
-      setFeedback("Label updated.");
-    } catch (err) {
-      setError(permissionError(err, "Could not update label."));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleDeleteLabel = async (label: Label) => {
-    if (!task || !(isOwner || isAdmin)) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await labelApi.remove(label.id);
-      const res = await labelApi.list(task.workspace_id);
-      setLabels(res.items);
-      await refreshAfterChange();
-      setFeedback(`Label "${label.name}" deleted.`);
-    } catch (err) {
-      setError(permissionError(err, "Could not delete label."));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const handleChecklistAdd = async (e: FormEvent) => {
     e.preventDefault();
     if (!task || !canEditTaskDetails(task)) return;
@@ -451,53 +376,163 @@ export function TaskDetailsPage() {
     }
   };
 
+  const scrollToLatestComment = () => {
+    window.setTimeout(() => {
+      commentsEndRef.current?.scrollIntoView?.({ block: "nearest" });
+    }, 0);
+  };
+
   const handleAddComment = async (e: FormEvent) => {
     e.preventDefault();
     if (!task || role === "viewer") return;
     const cleaned = commentBody.trim();
-    if (!cleaned) return;
-    setSaving(true);
-    setError(null);
+    if (!cleaned || commentLockRef.current) return;
+
+    commentLockRef.current = true;
+    const tempId = `pending-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+    const optimisticComment: TaskComment = {
+      id: tempId,
+      workspace_id: task.workspace_id,
+      task_id: task.id,
+      body: cleaned,
+      author: {
+        user_id: user?.id ?? userId ?? "",
+        full_name: user?.full_name ?? "You",
+        email: user?.email ?? "",
+      },
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      edited_at: null,
+    };
+
+    const wasOnLastPage = commentsPage === commentsTotalPages;
+    const appendInPlace =
+      wasOnLastPage && comments.length < COMMENTS_PAGE_SIZE;
+    const nextTotal = commentsTotal + 1;
+    const nextTotalPages = Math.max(
+      1,
+      Math.ceil(nextTotal / COMMENTS_PAGE_SIZE)
+    );
+
+    setCommentSubmitting(true);
+    setCommentError(null);
+    setComments((prev) => [...prev, optimisticComment]);
+    setCommentBody("");
+    scrollToLatestComment();
+
     try {
-      await taskApi.addComment(task.id, cleaned);
-      setCommentBody("");
-      await refreshAfterChange();
+      const saved = await taskApi.addComment(task.id, cleaned);
+      setCommentsTotal(nextTotal);
+      setCommentsTotalPages(nextTotalPages);
+      setTask((prev) =>
+        prev
+          ? { ...prev, comment_count: (prev.comment_count ?? 0) + 1 }
+          : prev
+      );
+      if (appendInPlace) {
+        setComments((prev) =>
+          prev.map((item) => (item.id === tempId ? saved : item))
+        );
+        scrollToLatestComment();
+      } else {
+        setComments((prev) => prev.filter((item) => item.id !== tempId));
+        setCommentsPage(nextTotalPages);
+      }
+      if (task.workspace_id) {
+        void loadHistory(task.workspace_id, historyPage);
+      }
     } catch (err) {
-      setError(permissionError(err, "Could not add comment."));
+      setComments((prev) => prev.filter((item) => item.id !== tempId));
+      setCommentBody(cleaned);
+      setCommentError(permissionError(err, "Could not add comment."));
     } finally {
-      setSaving(false);
+      commentLockRef.current = false;
+      setCommentSubmitting(false);
     }
   };
 
   const handleSaveCommentEdit = async (commentId: string) => {
-    if (!task) return;
+    if (!task || commentLockRef.current) return;
     const cleaned = editingCommentBody.trim();
     if (!cleaned) return;
-    setSaving(true);
-    setError(null);
+
+    commentLockRef.current = true;
+    const previousComments = comments;
+    setCommentActionId(commentId);
+    setCommentError(null);
+    setEditingCommentId(null);
+    setEditingCommentBody("");
+    setComments((prev) =>
+      prev.map((item) =>
+        item.id === commentId
+          ? {
+              ...item,
+              body: cleaned,
+              updated_at: new Date().toISOString(),
+              edited_at: new Date().toISOString(),
+            }
+          : item
+      )
+    );
+
     try {
-      await taskApi.updateComment(task.id, commentId, cleaned);
-      setEditingCommentId(null);
-      setEditingCommentBody("");
-      await refreshAfterChange();
+      const saved = await taskApi.updateComment(task.id, commentId, cleaned);
+      setComments((prev) =>
+        prev.map((item) => (item.id === commentId ? saved : item))
+      );
+      await loadComments(commentsPage);
+      if (task.workspace_id) {
+        void loadHistory(task.workspace_id, historyPage);
+      }
     } catch (err) {
-      setError(permissionError(err, "Could not update comment."));
+      setComments(previousComments);
+      setEditingCommentId(commentId);
+      setEditingCommentBody(cleaned);
+      setCommentError(permissionError(err, "Could not update comment."));
     } finally {
-      setSaving(false);
+      commentLockRef.current = false;
+      setCommentActionId(null);
     }
   };
 
   const handleDeleteComment = async (commentId: string) => {
-    if (!task) return;
-    setSaving(true);
-    setError(null);
+    if (!task || commentLockRef.current) return;
+
+    commentLockRef.current = true;
+    const previousComments = comments;
+    const wasLastItemOnPage = comments.length === 1 && commentsPage > 1;
+    setCommentActionId(commentId);
+    setCommentError(null);
+    setComments((prev) => prev.filter((item) => item.id !== commentId));
+    if (editingCommentId === commentId) {
+      setEditingCommentId(null);
+      setEditingCommentBody("");
+    }
+
     try {
       await taskApi.deleteComment(task.id, commentId);
-      await refreshAfterChange();
+      setCommentsTotal((prev) => Math.max(0, prev - 1));
+      setTask((prev) =>
+        prev
+          ? { ...prev, comment_count: Math.max(0, (prev.comment_count ?? 1) - 1) }
+          : prev
+      );
+      if (wasLastItemOnPage) {
+        setCommentsPage((prev) => Math.max(1, prev - 1));
+      } else {
+        await loadComments(commentsPage);
+      }
+      if (task.workspace_id) {
+        void loadHistory(task.workspace_id, historyPage);
+      }
     } catch (err) {
-      setError(permissionError(err, "Could not delete comment."));
+      setComments(previousComments);
+      setCommentError(permissionError(err, "Could not delete comment."));
     } finally {
-      setSaving(false);
+      commentLockRef.current = false;
+      setCommentActionId(null);
     }
   };
 
@@ -539,7 +574,6 @@ export function TaskDetailsPage() {
   const canComment = role !== "viewer" && canModify;
   const checklist = task.checklist_items ?? [];
   const checklistDone = checklist.filter((item) => item.is_done).length;
-  const taskLabels = task.labels ?? [];
   const blockedBy = task.blocked_by ?? [];
   const blocks = task.blocks ?? [];
   const blockedByIds = new Set(blockedBy.map((item) => item.id));
@@ -570,11 +604,6 @@ export function TaskDetailsPage() {
             {task.is_overdue && (
               <span className="badge badge-overdue">Overdue</span>
             )}
-            {taskLabels.map((label) => (
-              <span key={label.id} className="label-chip">
-                {label.name}
-              </span>
-            ))}
           </div>
         </div>
 
@@ -631,329 +660,61 @@ export function TaskDetailsPage() {
       {error && <ErrorAlert message={error} />}
       {role === "viewer" && activeWorkspace && <ReadOnlyNotice />}
 
-      <div className="task-detail-grid">
-        <div className="card">
-          <div className="section-header-row">
-            <h2 className="section-heading" style={{ margin: 0 }}>
-              Description
-            </h2>
-          </div>
-          {task.description ? (
-            <p className="task-description-text">{task.description}</p>
-          ) : (
-            <p className="text-muted-sm" style={{ margin: 0 }}>
-              No description provided.
-            </p>
-          )}
-        </div>
-
-        <div className="card">
-          <div className="section-header-row">
-            <h2 className="section-heading" style={{ margin: 0 }}>
-              Details
-            </h2>
-          </div>
-          <div className="form-group">
-            <label htmlFor="detail-status-select" className="form-label">
-              Change Status
-            </label>
-            <select
-              id="detail-status-select"
-              className="form-input"
-              value={task.status}
-              disabled={saving || !canStatus}
-              onChange={(e) =>
-                void handleStatusChange(e.target.value as TaskStatus)
-              }
-            >
-              {TASK_STATUS_OPTIONS.filter((opt) =>
-                allowedTaskStatusOptions(task.status).includes(opt.value)
-              ).map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="detail-priority-select" className="form-label">
-              Priority
-            </label>
-            <select
-              id="detail-priority-select"
-              className="form-input"
-              value={task.priority}
-              disabled={saving || !canEdit}
-              onChange={(e) =>
-                void handlePriorityChange(e.target.value as TaskPriority)
-              }
-            >
-              {TASK_PRIORITY_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="detail-assignee-select" className="form-label">
-              Assignee
-            </label>
-            <select
-              id="detail-assignee-select"
-              className="form-input"
-              value={task.assignee?.user_id ?? ""}
-              disabled={saving || !canReassign}
-              onChange={(e) => void handleAssigneeChange(e.target.value)}
-            >
-              <option value="">Unassigned</option>
-              {staleAssignee && task.assignee && (
-                <option value={task.assignee.user_id}>
-                  {task.assignee.full_name} (removed from workspace)
-                </option>
-              )}
-              {members
-                .filter((member) => member.role !== "viewer")
-                .map((member) => (
-                  <option key={member.user_id} value={member.user_id}>
-                    {member.full_name}
-                  </option>
-                ))}
-            </select>
-            {staleAssignee && task.assignee && (
-              <span className="field-hint text-danger">
-                {task.assignee.full_name} is no longer a workspace member and
-                cannot receive task notifications.
-              </span>
-            )}
-          </div>
-
-          <dl className="detail-meta-list">
-            <div>
-              <dt>Due Date</dt>
-              <dd className={task.is_overdue ? "text-danger" : ""}>
-                {formatDueDate(task.due_date)}
-              </dd>
+      <div className="task-detail-layout">
+        <div className="task-detail-column task-detail-column-left">
+          <section className="card task-detail-card task-card-description">
+            <div className="section-header-row">
+              <h2 className="section-heading">Description</h2>
             </div>
-            <div>
-              <dt>Linked Project</dt>
-              <dd>
-                {task.project ? (
-                  <Link
-                    to={`/app/projects/${task.project.id}`}
-                    className="text-link"
-                  >
-                    {task.project.name}
-                  </Link>
-                ) : (
-                  <span className="text-muted-sm">None</span>
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>Linked Event</dt>
-              <dd>
-                {task.event ? (
-                  <Link
-                    to={`/app/events/${task.event.id}`}
-                    className="text-link"
-                  >
-                    {task.event.title}
-                  </Link>
-                ) : (
-                  <span className="text-muted-sm">None</span>
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>Created By</dt>
-              <dd>{task.created_by.full_name}</dd>
-            </div>
-            <div>
-              <dt>Created At</dt>
-              <dd>{new Date(task.created_at).toLocaleString()}</dd>
-            </div>
-            <div>
-              <dt>Last Updated</dt>
-              <dd>{new Date(task.updated_at).toLocaleString()}</dd>
-            </div>
-          </dl>
-        </div>
-      </div>
-
-      <div className="card task-section-card">
-        <h2 className="section-heading">Labels</h2>
-        {labels.length === 0 && taskLabels.length === 0 ? (
-          <p className="text-muted-sm">No labels in this workspace yet.</p>
-        ) : (
-          <div className="label-checkbox-grid">
-            {(labels.length > 0 ? labels : []).map((label) => {
-              const checked = taskLabels.some((item) => item.id === label.id);
-              return (
-                <label key={label.id} className="label-checkbox-item">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={saving || !canEdit}
-                    onChange={() => void handleLabelToggle(label.id)}
-                  />
-                  <span>{label.name}</span>
-                </label>
-              );
-            })}
-          </div>
-        )}
-        {(isOwner || isAdmin) && (
-          <div className="label-manager">
-            <form className="inline-form" onSubmit={handleCreateLabel}>
-              <input
-                type="text"
-                className="form-input"
-                placeholder="New label name"
-                aria-label="New label name"
-                value={newLabelName}
-                maxLength={60}
-                onChange={(e) => setNewLabelName(e.target.value)}
-              />
-              <button
-                type="submit"
-                className="btn btn-secondary btn-sm"
-                disabled={saving || !newLabelName.trim()}
-              >
-                Add Label
-              </button>
-            </form>
-            {labels.length > 0 && (
-              <ul className="label-manager-list">
-                {labels.map((label) => (
-                  <li key={label.id}>
-                    <span>{label.name}</span>
-                    <span className="row-actions">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        aria-label={`Rename label ${label.name}`}
-                        disabled={saving}
-                        onClick={() => void handleRenameLabel(label)}
-                      >
-                        <Pencil size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        aria-label={`Delete label ${label.name}`}
-                        disabled={saving}
-                        onClick={() => void handleDeleteLabel(label)}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div className="card task-section-card">
-        <div className="section-header-row">
-          <h2 className="section-heading" style={{ margin: 0 }}>
-            Checklist
-          </h2>
-          {checklist.length > 0 && (
-            <span className="text-muted-sm">
-              {checklistDone}/{checklist.length} complete
-            </span>
-          )}
-        </div>
-        {checklist.length === 0 ? (
-          <p className="text-muted-sm">No checklist items yet.</p>
-        ) : (
-          <ul className="checklist-list">
-            {checklist.map((item) => (
-              <li key={item.id} className="checklist-item">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={item.is_done}
-                    disabled={saving || !canStatus}
-                    onChange={() =>
-                      void handleChecklistToggle(item.id, item.is_done)
-                    }
-                    aria-label={`Mark ${item.title} as ${
-                      item.is_done ? "incomplete" : "complete"
-                    }`}
-                  />
-                  <span className={item.is_done ? "task-completed" : ""}>
-                    {item.title}
-                  </span>
-                </label>
-                {canEdit && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    aria-label={`Delete checklist item ${item.title}`}
-                    disabled={saving}
-                    onClick={() => void handleChecklistDelete(item.id)}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        {canEdit && (
-          <form className="inline-form" onSubmit={handleChecklistAdd}>
-            <input
-              type="text"
-              className="form-input"
-              placeholder="Add checklist item..."
-              aria-label="New checklist item"
-              value={newChecklistTitle}
-              maxLength={200}
-              onChange={(e) => setNewChecklistTitle(e.target.value)}
-            />
-            <button
-              type="submit"
-              className="btn btn-secondary btn-sm"
-              disabled={saving || !newChecklistTitle.trim()}
-            >
-              <Plus size={14} aria-hidden="true" />
-              Add
-            </button>
-          </form>
-        )}
-      </div>
-
-      <div className="card task-section-card">
-        <h2 className="section-heading">Dependencies</h2>
-        <div className="dependency-columns">
-          <div>
-            <h3 className="subheading">Blocked by</h3>
-            {blockedBy.length === 0 ? (
-              <p className="text-muted-sm">No blocking tasks.</p>
+            {task.description ? (
+              <p className="task-description-text">{task.description}</p>
             ) : (
-              <ul className="dependency-list">
-                {blockedBy.map((dep) => (
-                  <li key={dep.id}>
-                    <Link to={`/app/tasks/${dep.id}`} className="text-link">
-                      {dep.title}
-                    </Link>
-                    <TaskStatusBadge status={dep.status} />
-                    {dep.is_archived && (
-                      <span className="text-muted-sm">Archived</span>
-                    )}
+              <p className="text-muted-sm task-empty-text">
+                No description provided.
+              </p>
+            )}
+          </section>
+
+          <section className="card task-detail-card task-card-checklist">
+            <div className="section-header-row">
+              <h2 className="section-heading">Checklist</h2>
+              {checklist.length > 0 && (
+                <span className="text-muted-sm">
+                  {checklistDone}/{checklist.length} complete
+                </span>
+              )}
+            </div>
+            {checklist.length === 0 ? (
+              <p className="text-muted-sm task-empty-text">
+                No checklist items yet.
+              </p>
+            ) : (
+              <ul className="checklist-list">
+                {checklist.map((item) => (
+                  <li key={item.id} className="checklist-item">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={item.is_done}
+                        disabled={saving || !canStatus}
+                        onChange={() =>
+                          void handleChecklistToggle(item.id, item.is_done)
+                        }
+                        aria-label={`Mark ${item.title} as ${
+                          item.is_done ? "incomplete" : "complete"
+                        }`}
+                      />
+                      <span className={item.is_done ? "task-completed" : ""}>
+                        {item.title}
+                      </span>
+                    </label>
                     {canEdit && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        aria-label={`Remove dependency ${dep.title}`}
+                        aria-label={`Delete checklist item ${item.title}`}
                         disabled={saving}
-                        onClick={() => void handleDependencyRemove(dep.id)}
+                        onClick={() => void handleChecklistDelete(item.id)}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -962,237 +723,497 @@ export function TaskDetailsPage() {
                 ))}
               </ul>
             )}
-          </div>
-          <div>
-            <h3 className="subheading">Blocks</h3>
-            {blocks.length === 0 ? (
-              <p className="text-muted-sm">This task blocks no other tasks.</p>
+            {canEdit && (
+              <form className="inline-form" onSubmit={handleChecklistAdd}>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Add checklist item..."
+                  aria-label="New checklist item"
+                  value={newChecklistTitle}
+                  maxLength={200}
+                  onChange={(e) => setNewChecklistTitle(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-secondary btn-sm"
+                  disabled={saving || !newChecklistTitle.trim()}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  Add
+                </button>
+              </form>
+            )}
+          </section>
+
+          <section className="card task-detail-card task-card-comments">
+            <div className="section-header-row">
+              <h2 className="section-heading">Comments</h2>
+              {commentsTotal > 0 && (
+                <span className="text-muted-sm">
+                  {commentsTotal} comment{commentsTotal === 1 ? "" : "s"}
+                </span>
+              )}
+            </div>
+            {commentError && <ErrorAlert message={commentError} />}
+            {comments.length === 0 ? (
+              <p className="text-muted-sm task-empty-text">No comments yet.</p>
             ) : (
-              <ul className="dependency-list">
-                {blocks.map((dep) => (
-                  <li key={dep.id}>
-                    <Link to={`/app/tasks/${dep.id}`} className="text-link">
-                      {dep.title}
+              <ul className="comment-list">
+                {comments.map((comment) => {
+                  const isOwn = comment.author.user_id === userId;
+                  const isEditing = editingCommentId === comment.id;
+                  const isPending = comment.id.startsWith("pending-");
+                  const isBusy = commentActionId === comment.id;
+                  return (
+                    <li
+                      key={comment.id}
+                      className={`comment-item${
+                        isPending ? " comment-item-pending" : ""
+                      }`}
+                      aria-busy={isBusy || isPending}
+                    >
+                      <div className="comment-layout">
+                        <span className="comment-avatar" aria-hidden="true">
+                          {getInitials(comment.author.full_name)}
+                        </span>
+                        <div className="comment-content">
+                          <div className="comment-meta">
+                            <strong>{comment.author.full_name}</strong>
+                            <span className="text-muted-sm">
+                              {formatAuditDateTime(comment.created_at)}
+                              {comment.edited_at ? " (edited)" : ""}
+                              {isPending ? " · Sending..." : ""}
+                            </span>
+                          </div>
+                          {isEditing ? (
+                            <div className="comment-edit">
+                              <textarea
+                                className="form-input"
+                                rows={2}
+                                aria-label="Edit comment"
+                                value={editingCommentBody}
+                                maxLength={2000}
+                                disabled={isBusy}
+                                onChange={(e) =>
+                                  setEditingCommentBody(e.target.value)
+                                }
+                              />
+                              <div className="row-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  disabled={
+                                    isBusy || !editingCommentBody.trim()
+                                  }
+                                  aria-busy={isBusy}
+                                  onClick={() =>
+                                    void handleSaveCommentEdit(comment.id)
+                                  }
+                                >
+                                  {isBusy ? "Saving..." : "Save"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setEditingCommentId(null);
+                                    setEditingCommentBody("");
+                                  }}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <p className="comment-body">{comment.body}</p>
+                              {isOwn && canComment && !isPending && (
+                                <div className="row-actions comment-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    aria-label="Edit comment"
+                                    disabled={commentActionId !== null}
+                                    onClick={() => {
+                                      setEditingCommentId(comment.id);
+                                      setEditingCommentBody(comment.body);
+                                    }}
+                                  >
+                                    <Pencil size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    aria-label="Delete comment"
+                                    disabled={commentActionId !== null}
+                                    onClick={() =>
+                                      void handleDeleteComment(comment.id)
+                                    }
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <div ref={commentsEndRef} />
+            {commentsTotalPages > 1 && (
+              <div className="pagination-bar">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={commentsPage <= 1}
+                  onClick={() => setCommentsPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </button>
+                <span className="text-muted-sm">
+                  Page {commentsPage} of {commentsTotalPages}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={commentsPage >= commentsTotalPages}
+                  onClick={() =>
+                    setCommentsPage((p) =>
+                      Math.min(commentsTotalPages, p + 1)
+                    )
+                  }
+                >
+                  Next
+                </button>
+              </div>
+            )}
+            {canComment ? (
+              <form
+                className="comment-form"
+                onSubmit={handleAddComment}
+                aria-busy={commentSubmitting}
+              >
+                <textarea
+                  className="form-input"
+                  rows={2}
+                  placeholder="Add a comment..."
+                  aria-label="New comment"
+                  maxLength={2000}
+                  value={commentBody}
+                  disabled={commentSubmitting}
+                  onChange={(e) => setCommentBody(e.target.value)}
+                />
+                <div className="comment-form-footer">
+                  <span className="text-muted-sm">
+                    {commentBody.length}/2000
+                  </span>
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-sm"
+                    disabled={commentSubmitting || !commentBody.trim()}
+                  >
+                    {commentSubmitting ? "Posting..." : "Add Comment"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <p className="text-muted-sm task-empty-text">
+                Comments are read-only for your role.
+              </p>
+            )}
+          </section>
+        </div>
+
+        <div className="task-detail-column task-detail-column-right">
+          <section className="card task-detail-card task-card-details">
+            <div className="section-header-row">
+              <h2 className="section-heading">Task Details</h2>
+            </div>
+            <div className="task-detail-controls">
+              <div className="form-group">
+                <label htmlFor="detail-status-select" className="form-label">
+                  Change Status
+                </label>
+                <select
+                  id="detail-status-select"
+                  className="form-input"
+                  value={task.status}
+                  disabled={saving || !canStatus}
+                  onChange={(e) =>
+                    void handleStatusChange(e.target.value as TaskStatus)
+                  }
+                >
+                  {TASK_STATUS_OPTIONS.filter((opt) =>
+                    allowedTaskStatusOptions(task.status).includes(opt.value)
+                  ).map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="detail-priority-select" className="form-label">
+                  Priority
+                </label>
+                <select
+                  id="detail-priority-select"
+                  className="form-input"
+                  value={task.priority}
+                  disabled={saving || !canEdit}
+                  onChange={(e) =>
+                    void handlePriorityChange(e.target.value as TaskPriority)
+                  }
+                >
+                  {TASK_PRIORITY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="detail-assignee-select" className="form-label">
+                  Assignee
+                </label>
+                <select
+                  id="detail-assignee-select"
+                  className="form-input"
+                  value={task.assignee?.user_id ?? ""}
+                  disabled={saving || !canReassign}
+                  onChange={(e) => void handleAssigneeChange(e.target.value)}
+                >
+                  <option value="">Unassigned</option>
+                  {staleAssignee && task.assignee && (
+                    <option value={task.assignee.user_id}>
+                      {task.assignee.full_name} (removed from workspace)
+                    </option>
+                  )}
+                  {members
+                    .filter((member) => member.role !== "viewer")
+                    .map((member) => (
+                      <option key={member.user_id} value={member.user_id}>
+                        {member.full_name}
+                      </option>
+                    ))}
+                </select>
+                {staleAssignee && task.assignee && (
+                  <span className="field-hint text-danger">
+                    {task.assignee.full_name} is no longer a workspace member
+                    and cannot receive task notifications.
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <dl className="detail-meta-list task-detail-meta">
+              <div>
+                <dt>Due Date</dt>
+                <dd className={task.is_overdue ? "text-danger" : ""}>
+                  {formatDueDate(task.due_date)}
+                </dd>
+              </div>
+              <div>
+                <dt>Created By</dt>
+                <dd>{task.created_by.full_name}</dd>
+              </div>
+              <div>
+                <dt>Linked Project</dt>
+                <dd>
+                  {task.project ? (
+                    <Link
+                      to={`/app/projects/${task.project.id}`}
+                      className="text-link"
+                    >
+                      {task.project.name}
                     </Link>
-                    <TaskStatusBadge status={dep.status} />
-                    {dep.is_archived && (
-                      <span className="text-muted-sm">Archived</span>
+                  ) : (
+                    <span className="text-muted-sm">None</span>
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Linked Event</dt>
+                <dd>
+                  {task.event ? (
+                    <Link
+                      to={`/app/events/${task.event.id}`}
+                      className="text-link"
+                    >
+                      {task.event.title}
+                    </Link>
+                  ) : (
+                    <span className="text-muted-sm">None</span>
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Created At</dt>
+                <dd>{new Date(task.created_at).toLocaleString()}</dd>
+              </div>
+              <div>
+                <dt>Last Updated</dt>
+                <dd>{new Date(task.updated_at).toLocaleString()}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section className="card task-detail-card task-card-dependencies">
+            <div className="section-header-row">
+              <h2 className="section-heading">Dependencies</h2>
+            </div>
+            <div className="dependency-columns">
+              <div>
+                <h3 className="subheading">Blocked by</h3>
+                {blockedBy.length === 0 ? (
+                  <p className="text-muted-sm task-empty-text">
+                    No blocking tasks.
+                  </p>
+                ) : (
+                  <ul className="dependency-list">
+                    {blockedBy.map((dep) => (
+                      <li key={dep.id}>
+                        <Link to={`/app/tasks/${dep.id}`} className="text-link">
+                          {dep.title}
+                        </Link>
+                        <TaskStatusBadge status={dep.status} />
+                        {dep.is_archived && (
+                          <span className="text-muted-sm">Archived</span>
+                        )}
+                        {canEdit && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            aria-label={`Remove dependency ${dep.title}`}
+                            disabled={saving}
+                            onClick={() => void handleDependencyRemove(dep.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div>
+                <h3 className="subheading">Blocks</h3>
+                {blocks.length === 0 ? (
+                  <p className="text-muted-sm task-empty-text">
+                    This task blocks no other tasks.
+                  </p>
+                ) : (
+                  <ul className="dependency-list">
+                    {blocks.map((dep) => (
+                      <li key={dep.id}>
+                        <Link to={`/app/tasks/${dep.id}`} className="text-link">
+                          {dep.title}
+                        </Link>
+                        <TaskStatusBadge status={dep.status} />
+                        {dep.is_archived && (
+                          <span className="text-muted-sm">Archived</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+            {canEdit && (
+              <form className="inline-form" onSubmit={handleDependencyAdd}>
+                <select
+                  className="form-input"
+                  aria-label="Add blocking task"
+                  value={dependsOnId}
+                  onChange={(e) => setDependsOnId(e.target.value)}
+                >
+                  <option value="">
+                    Select a task this task depends on...
+                  </option>
+                  {dependencyOptions.map((candidate) => (
+                    <option key={candidate.id} value={candidate.id}>
+                      {candidate.title}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="btn btn-secondary btn-sm"
+                  disabled={saving || !dependsOnId}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  Add Dependency
+                </button>
+              </form>
+            )}
+          </section>
+
+          <section className="card task-detail-card task-card-history">
+            <div className="section-header-row">
+              <h2 className="section-heading task-history-heading">
+                <HistoryIcon size={16} aria-hidden="true" />
+                <span>Task History</span>
+              </h2>
+            </div>
+            {history.length === 0 ? (
+              <p className="text-muted-sm task-empty-text">
+                No history entries yet.
+              </p>
+            ) : (
+              <ul className="history-list">
+                {history.map((entry) => (
+                  <li key={entry.id} className="history-item">
+                    <div className="history-meta">
+                      <strong>{entry.actor?.full_name ?? "System"}</strong>
+                      <span className="text-muted-sm">
+                        {formatAuditDateTime(entry.created_at)}
+                      </span>
+                    </div>
+                    <div>{entry.summary}</div>
+                    {entry.details && (
+                      <div className="text-muted-sm">{entry.details}</div>
                     )}
                   </li>
                 ))}
               </ul>
             )}
-          </div>
+            {historyTotalPages > 1 && (
+              <div className="pagination-bar">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={historyPage <= 1}
+                  onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </button>
+                <span className="text-muted-sm">
+                  Page {historyPage} of {historyTotalPages}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={historyPage >= historyTotalPages}
+                  onClick={() =>
+                    setHistoryPage((p) =>
+                      Math.min(historyTotalPages, p + 1)
+                    )
+                  }
+                >
+                  Next
+                </button>
+              </div>
+            )}
+          </section>
         </div>
-        {canEdit && (
-          <form className="inline-form" onSubmit={handleDependencyAdd}>
-            <select
-              className="form-input"
-              aria-label="Add blocking task"
-              value={dependsOnId}
-              onChange={(e) => setDependsOnId(e.target.value)}
-            >
-              <option value="">Select a task this task depends on...</option>
-              {dependencyOptions.map((candidate) => (
-                <option key={candidate.id} value={candidate.id}>
-                  {candidate.title}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              className="btn btn-secondary btn-sm"
-              disabled={saving || !dependsOnId}
-            >
-              <Plus size={14} aria-hidden="true" />
-              Add Dependency
-            </button>
-          </form>
-        )}
-      </div>
-
-      <div className="card task-section-card">
-        <h2 className="section-heading">Comments</h2>
-        {comments.length === 0 ? (
-          <p className="text-muted-sm">No comments yet.</p>
-        ) : (
-          <ul className="comment-list">
-            {comments.map((comment) => {
-              const isOwn = comment.author.user_id === userId;
-              const isEditing = editingCommentId === comment.id;
-              return (
-                <li key={comment.id} className="comment-item">
-                  <div className="comment-meta">
-                    <strong>{comment.author.full_name}</strong>
-                    <span className="text-muted-sm">
-                      {formatAuditDateTime(comment.created_at)}
-                      {comment.edited_at ? " (edited)" : ""}
-                    </span>
-                  </div>
-                  {isEditing ? (
-                    <div className="comment-edit">
-                      <textarea
-                        className="form-input"
-                        rows={2}
-                        aria-label="Edit comment"
-                        value={editingCommentBody}
-                        onChange={(e) => setEditingCommentBody(e.target.value)}
-                      />
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          disabled={saving}
-                          onClick={() => void handleSaveCommentEdit(comment.id)}
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => {
-                            setEditingCommentId(null);
-                            setEditingCommentBody("");
-                          }}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <p className="comment-body">{comment.body}</p>
-                      {isOwn && canComment && (
-                        <div className="row-actions">
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            aria-label="Edit comment"
-                            onClick={() => {
-                              setEditingCommentId(comment.id);
-                              setEditingCommentBody(comment.body);
-                            }}
-                          >
-                            <Pencil size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            aria-label="Delete comment"
-                            disabled={saving}
-                            onClick={() => void handleDeleteComment(comment.id)}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {commentsTotalPages > 1 && (
-          <div className="pagination-bar">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={commentsPage <= 1}
-              onClick={() => setCommentsPage((p) => Math.max(1, p - 1))}
-            >
-              Previous
-            </button>
-            <span className="text-muted-sm">
-              Page {commentsPage} of {commentsTotalPages}
-            </span>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={commentsPage >= commentsTotalPages}
-              onClick={() =>
-                setCommentsPage((p) => Math.min(commentsTotalPages, p + 1))
-              }
-            >
-              Next
-            </button>
-          </div>
-        )}
-        {canComment ? (
-          <form className="comment-form" onSubmit={handleAddComment}>
-            <textarea
-              className="form-input"
-              rows={2}
-              placeholder="Add a comment..."
-              aria-label="New comment"
-              maxLength={2000}
-              value={commentBody}
-              onChange={(e) => setCommentBody(e.target.value)}
-            />
-            <button
-              type="submit"
-              className="btn btn-primary btn-sm"
-              disabled={saving || !commentBody.trim()}
-            >
-              Add Comment
-            </button>
-          </form>
-        ) : (
-          <p className="text-muted-sm">Comments are read-only for your role.</p>
-        )}
-      </div>
-
-      <div className="card task-section-card">
-        <div className="section-header-row">
-          <h2 className="section-heading" style={{ margin: 0 }}>
-            <HistoryIcon size={16} aria-hidden="true" /> History
-          </h2>
-        </div>
-        {history.length === 0 ? (
-          <p className="text-muted-sm">No history entries yet.</p>
-        ) : (
-          <ul className="history-list">
-            {history.map((entry) => (
-              <li key={entry.id} className="history-item">
-                <div className="history-meta">
-                  <strong>{entry.actor?.full_name ?? "System"}</strong>
-                  <span className="text-muted-sm">
-                    {formatAuditDateTime(entry.created_at)}
-                  </span>
-                </div>
-                <div>{entry.summary}</div>
-                {entry.details && (
-                  <div className="text-muted-sm">{entry.details}</div>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        {historyTotalPages > 1 && (
-          <div className="pagination-bar">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={historyPage <= 1}
-              onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
-            >
-              Previous
-            </button>
-            <span className="text-muted-sm">
-              Page {historyPage} of {historyTotalPages}
-            </span>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={historyPage >= historyTotalPages}
-              onClick={() =>
-                setHistoryPage((p) => Math.min(historyTotalPages, p + 1))
-              }
-            >
-              Next
-            </button>
-          </div>
-        )}
       </div>
 
       {canEdit && (

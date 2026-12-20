@@ -1,9 +1,9 @@
 # Zuno — Phase 7: Advanced Task Management
 
-**Branch:** `feature/phase-7-advanced-task-management` (created from latest `origin/DEV`)
-**Date:** 2026-12-20
+**Branch:** `feature/phase-7-advanced-task-management` (created from latest `origin/DEV`)  
+**Last updated:** 2026-12-20
 
-This document describes the Phase 7 implementation. It extends the existing Task Management system and reuses the existing RBAC, audit, notification, email outbox and reminder infrastructure. File attachments and full parent-child subtasks are out of scope.
+This document describes the Phase 7 implementation and the final improvements. Phase 7 extends the existing Task Management system and reuses the existing RBAC, audit, notification, email outbox and reminder infrastructure. Labels were removed in the final improvements. File attachments and full parent-child subtasks are out of scope.
 
 ---
 
@@ -11,17 +11,19 @@ This document describes the Phase 7 implementation. It extends the existing Task
 
 - Critical task priority.
 - Priority filtering and sorting.
-- Advanced filters: status, priority, assignee, unassigned, creator, due date, project, event, label, created by me, assigned to me.
+- Advanced filters: status, priority, assignee, unassigned, creator, due date, project, event, created by me, assigned to me.
 - Sorting by due date, priority, title, recently created and recently updated.
 - Debounced task search (250 ms) with safe SQL wildcard escaping.
-- Workspace-scoped task labels with create, edit, delete, attach, detach and filter.
 - Structured task checklists with completion progress.
 - Task dependencies (blocked by / blocks) with cycle prevention, workspace validation and completion checks.
-- Task comments with chronological display, author-only edit and delete.
+- Task comments with immediate add, edit and delete updates, author-only edit/delete, avatars/initials and chronological display.
 - Per-task History section inside Task Details, backed by the existing audit log.
+- Balanced two-column Task Details layout on desktop with responsive stacking on tablets and mobile.
 - Critical security and workflow fixes (see Section 3).
 - In-app notifications for the new task activities.
-- Reversible database migration for all new tables and indexes.
+- Reversible database migrations for all Phase 7 tables and for Label removal.
+
+**Labels were removed completely.** Projects, tasks, priorities and due dates cover the organization needs. See Section 6.
 
 The four-status workflow is unchanged: `todo`, `in_progress`, `blocked`, `completed`. Workspace RBAC policies are unchanged.
 
@@ -36,7 +38,7 @@ The four-status workflow is unchanged: `todo`, `in_progress`, `blocked`, `comple
 - **Email:** existing `EmailService` outbox, worker, retries, idempotency keys and `user_email_preferences`. No new provider and no new email templates.
 - **Reminders:** existing scheduler and `reminder_dispatches`.
 - **Dashboard, projects, events, reports and calendar:** existing task serialization and progress helpers continue to work.
-- **Frontend:** existing task pages, modal, badges, design tokens and UI components were extended. The Tasks page and Task Details page were not rebuilt.
+- **Frontend:** existing task pages, modal, badges, design tokens and UI components were extended. The Tasks page and Task Details page were not rebuilt from scratch. The existing `.task-detail-grid` styles used by Project, Event and Note detail pages were kept unchanged.
 
 ---
 
@@ -47,7 +49,7 @@ The four-status workflow is unchanged: `todo`, `in_progress`, `blocked`, `comple
 - Existing task assignments are preserved when a member is removed. This follows the instruction not to auto-unassign without an approved policy.
 - Task emails and reminders already use `authorized_email_recipient_ids(..., task_notification=True)`. This helper checks that each recipient is an active user, is a current workspace member, and is not a Viewer. It is used by assignment, reassignment, completion, due-soon and overdue task emails.
 - In-app task notifications already skip non-members, inactive users and Viewers.
-- Task responses now include `assignee_is_workspace_member`. When an assignee was removed from the workspace, Task Details and task lists show the person as removed, and Task Details shows a warning. The stored assignment and audit history are preserved.
+- Task responses include `assignee_is_workspace_member`. When an assignee was removed from the workspace, Task Details and task lists show the person as removed, and Task Details shows a warning. The stored assignment and audit history are preserved.
 - Reassigning a task to a removed member is rejected by the existing assignee validation.
 - Regression tests cover removed-member completion email, reminder email, in-app notification and task detail display.
 
@@ -75,7 +77,7 @@ Option 2 is **not implemented** because the task instructions require explicit a
 
 ### 3.3 Due Today filter
 
-- `due_filter=today` now excludes completed tasks, matching `overdue` and `upcoming`.
+- `due_filter=today` excludes completed tasks, matching `overdue` and `upcoming`.
 - `today` computes day boundaries from the optional `timezone_offset_minutes` query parameter, validated between -840 and 840. The frontend sends the browser offset. Due dates remain stored in UTC.
 - Regression tests cover completed-task exclusion and a shifted timezone boundary.
 
@@ -103,7 +105,8 @@ Option 2 is **not implemented** because the task instructions require explicit a
 ### Backend query parameters on `GET /api/v1/tasks`
 
 - Existing: `workspace_id`, `search`, `status`, `priority`, `assignee_id`, `assigned_to_me`, `project_id`, `event_id`, `due_filter`, `page`, `page_size`.
-- Added: `unassigned`, `created_by_id`, `created_by_me`, `label_id`, `timezone_offset_minutes`, `sort`, `order`.
+- Added: `unassigned`, `created_by_id`, `created_by_me`, `timezone_offset_minutes`, `sort`, `order`.
+- Label filter `label_id` was removed along with Labels.
 - Sorting allowlist: `due_date`, `priority`, `title`, `created_at`, `updated_at`. `order` is `asc` or `desc`; each sort has a safe default direction. Due date sorts put tasks without a due date last. `id` is always the final tie-breaker for stable pagination.
 - Search escapes `\`, `%` and `_` before `ILIKE`.
 - Composite index added: `tasks (workspace_id, archived_at, due_date)`.
@@ -111,29 +114,58 @@ Option 2 is **not implemented** because the task instructions require explicit a
 
 ### Frontend Tasks page
 
-- Added priority, creator, label and unassigned controls.
+- Added priority, creator and unassigned controls.
 - Added sort field and sort direction controls.
 - Added 250 ms search debounce and a stale-response guard for fast filter changes.
 - Existing server-side pagination and filter retention across pages are preserved.
-- Task rows show labels and checklist progress (`Checklist 1/2`), and mark removed assignees.
+- Task rows show checklist progress (`Checklist 1/2`) and mark removed assignees.
+- Label filters, label chips and label API calls were removed.
 
 ---
 
-## 6. Labels
+## 6. Labels Removal
 
-- New workspace-scoped tables: `labels` and `task_labels`.
-- Label names must be non-empty, trimmed, max 60 characters, and unique per workspace (case-insensitive through a normalized name). Maximum 100 labels per workspace and 10 labels per task.
-- Endpoints:
-  - `GET /api/v1/labels?workspace_id=...` — any current workspace member (Viewer included).
-  - `POST /api/v1/labels` — Owner/Admin.
-  - `PATCH /api/v1/labels/{label_id}` — Owner/Admin.
-  - `DELETE /api/v1/labels/{label_id}` — Owner/Admin; removes task links.
-- Task labels are attached or detached through `PATCH /api/v1/tasks/{task_id}` with `label_ids`, which uses the existing task detail-edit permission (Owner/Admin or Member creator). Viewers and other Members are denied.
-- Cross-workspace label IDs are rejected with HTTP 400.
-- Deleting a label removes its task links through the foreign-key cascade.
-- Audit actions: `label.created`, `label.updated`, `label.deleted`, `task.labels_changed`.
-- Labels are shown in task lists, task details and the task form. Owner/Admin can create, rename and delete labels from Task Details.
-- No email or in-app notification is sent for label changes.
+Labels were removed completely in the final Phase 7 improvements.
+
+### Removed frontend functionality
+
+- Removed label selection from task creation and task editing (`TaskFormModal`).
+- Removed the Labels card, label chips, label manager and label toggles from Task Details.
+- Removed the label filter, label loading and label chips from the Tasks page.
+- Deleted `frontend/src/services/labelApi.ts`.
+- Removed `Label`, `LabelListResponse`, `TaskLabelSummary`, `labels`, `label_ids` and `label_id` types from `frontend/src/types/api.ts`.
+- Removed `label_id` handling from `taskApi.buildTaskQuery`.
+- Removed label audit-category and action-label mappings from `auditHelpers.ts`.
+- Removed all `.label-chip`, `.label-checkbox-grid`, `.label-checkbox-item`, `.label-manager` and `.label-manager-list` CSS.
+
+### Removed backend functionality
+
+- Deleted `backend/app/models/label.py`, `backend/app/schemas/label.py`, `backend/app/services/label_service.py` and `backend/app/api/v1/routers/labels.py`.
+- Removed Label model exports from `backend/app/db/base.py`.
+- Removed the `Task.label_links` relationship.
+- Removed `TaskLabelSummary`, `label_ids`, `labels` and `label_id` from task schemas and task queries.
+- Removed label validation, label attachment, label filters, label serialization and `task.labels_changed` audit writes from `task_service.py`.
+- Removed the labels router registration from `backend/app/api/v1/router.py`.
+- Removed label workspace-delete cleanup from `workspace_service.py`.
+- Removed the `label` audit category mapping from `audit_service.py`.
+
+### Behaviour after removal
+
+- `/api/v1/labels` routes return 404.
+- OpenAPI no longer contains label routes or label schemas.
+- Task create, update and list ignore removed `label_ids` / `label_id` inputs and do not return a `labels` field.
+- All existing task rows and unrelated task management features continue to work unchanged.
+
+### Database migration
+
+Revision `c8f3a1d6e4b2` (`phase 7 remove labels`, down revision `9c4e7f1a2b3d`) removes:
+
+- indexes `ix_task_labels_task_id`, `ix_task_labels_label_id`, `ix_labels_workspace_id`, `ix_labels_created_by_id`;
+- tables `task_labels` and `labels` (their unique constraints and foreign keys are removed with the tables).
+
+No other tables or columns are touched. Existing tasks, comments, checklists, dependencies, notifications, audit rows and workspaces are unaffected.
+
+Downgrade recreates the empty `labels` and `task_labels` tables for schema compatibility only. Upgrade removes label data permanently; take a backup before production use.
 
 ---
 
@@ -180,6 +212,8 @@ Option 2 is **not implemented** because the task instructions require explicit a
 
 ## 9. Comments
 
+### Backend
+
 - New table `task_comments`: `workspace_id`, `task_id` (CASCADE), `author_id`, `body` (1–2000 characters after trim), timestamps and `edited_at`. Indexes on `(task_id, created_at)` and workspace.
 - Endpoints:
   - `GET /api/v1/tasks/{task_id}/comments?page=&page_size=` — chronological ascending order.
@@ -194,7 +228,20 @@ Option 2 is **not implemented** because the task instructions require explicit a
 - Comments are rendered as plain text. No HTML or Markdown rendering is added.
 - Audit actions: `task.comment_created`, `task.comment_updated`, `task.comment_deleted` with a short preview, not the full body.
 - New comments create an in-app `task_comment_added` notification for the task assignee and creator, excluding the actor, duplicates, non-members and Viewers. No email is sent by default.
-- Task response includes `comment_count`. Task Details shows comments with author, timestamps, edit marker and author-only edit/delete controls.
+- Task response includes `comment_count`.
+
+### Frontend improvements
+
+- **Immediate add:** submitting a comment appends an optimistic comment to the Comments list before the API responds. The input clears right away. While pending, the button shows “Posting…” and is disabled, and a duplicate-submit guard prevents repeated API calls.
+- **Success:** the optimistic item is replaced with the server response when the comment stays on the current page. If the current page is not the newest page, or the last page is full, the list moves to the newest comment page.
+- **Failure:** the optimistic item is removed, the typed text is restored, and a clear error message appears inside the Comments card.
+- **Immediate edit:** saving an edit updates the comment text and shows “(edited)” right away. On success the list reconciles with the server response. On failure the previous comment is restored and the editor reopens with the typed text.
+- **Immediate delete:** clicking delete removes the comment right away. On success the list reconciles with the server; deleting the last item on a later page moves back one page. On failure the previous list is restored and an error message is shown.
+- **No full-page refresh:** comment actions update only the Comments card and refresh Task History in the background. The whole Task Details page does not reload.
+- **Display:** each comment shows the author’s avatar initials, author name, comment text, date and time, edited marker, and edit/delete actions only for the author when editing is allowed.
+- **Order:** comments remain chronological (oldest first). After adding, the newest comment stays visible and the view scrolls it into view when possible.
+- **Errors and loading:** add shows a loading indicator; edit and delete disable their controls and mark the item busy while the request runs.
+- Author-only edit/delete permissions, Viewer read-only behaviour, workspace isolation and archived-task rules are preserved.
 
 ---
 
@@ -206,16 +253,36 @@ Option 2 is **not implemented** because the task instructions require explicit a
 - Task Details has a paginated History section (10 entries per page) that calls the existing audit endpoint with `entity_type=task` and `entity_id=<task id>`.
 - History shows actor, timestamp, summary and details for:
   - task created, assigned, reassigned, status changed, completed, reopened;
-  - priority changed, due date changed, labels changed;
+  - priority changed, due date changed;
   - checklist item changes;
   - dependency added or removed;
   - comment added, edited or deleted.
-- Frontend activity helpers map the new action names to readable labels and place label events under the Tasks category.
 - No second audit or history system was created.
 
 ---
 
-## 11. Notification Changes
+## 11. Task Details Layout
+
+Task Details is arranged in two balanced columns on desktop:
+
+- **Left column:** Description, Checklist, Comments.
+- **Right column:** Task Details, Dependencies, Task History.
+
+Layout details:
+
+- Desktop uses a two-column CSS grid with flexible column widths (`minmax(0, 1.1fr)` and `minmax(0, 0.9fr)`) and a consistent 20 px gap.
+- Each column uses a vertical flex layout with equal card spacing. Cards use consistent padding and heading alignment.
+- Task Details controls are stacked with aligned labels and inputs. The metadata section uses a two-column grid so related fields do not leave large empty areas.
+- Checklist and Comments cards keep the description/comments flow in the left column; Task Details, Dependencies and History stay together in the right column.
+- At `max-width: 960px`, the layout stacks into one column. The column wrappers become `display: contents` and cards stack in this order: Description, Task Details, Checklist, Dependencies, Comments, Task History.
+- At `max-width: 640px`, dependency columns stack into one column.
+- At `max-width: 520px`, the metadata grid and comment header/footer stack for narrow screens.
+- Existing controls, permissions, inline forms, comment pagination and history pagination are preserved.
+- The shared `.task-detail-grid` class used by unrelated Project, Event and Note detail pages was not changed.
+
+---
+
+## 12. Notification Changes
 
 - Added `NotificationType` values:
   - `task_reopened`
@@ -227,14 +294,14 @@ Option 2 is **not implemented** because the task instructions require explicit a
 - All new task types are included in `TASK_NOTIFICATION_TYPES`, so Viewers are excluded by the existing notification rules.
 - Existing recipient rules are reused: active user, current workspace member, deduplicated recipients, actor excluded.
 - Existing task notifications are preserved: assignment, reassignment, completion, due soon and overdue.
-- Due-date changes now create an in-app notification to the assignee and creator (excluding actor). No email.
-- Reopening a completed task now creates an in-app notification. No email.
+- Due-date changes create an in-app notification to the assignee and creator (excluding actor). No email.
+- Reopening a completed task creates an in-app notification. No email.
 - New notification deep links use `related_entity_type = "task"` and `related_entity_id = <task id>`, which the existing Notifications page routes to `/app/tasks/{id}`.
 - Dedupe keys are deterministic for priority, due date, reopened, comment, checklist and dependency events. Read/unread state and polling are unchanged.
 
 ---
 
-## 12. Email Changes and Brevo Considerations
+## 13. Email Changes and Brevo Considerations
 
 - **No new email triggers were added.** Existing email events are preserved:
   - task assignment and reassignment;
@@ -243,7 +310,7 @@ Option 2 is **not implemented** because the task instructions require explicit a
   - overdue reminder.
 - Email infrastructure was not rebuilt. Existing outbox, worker, retries, exponential backoff, idempotency keys, template functions and `task_emails` preference are reused.
 - No new templates and no new email provider were introduced.
-- Task-management emails now (and continuously) use `authorized_email_recipient_ids`:
+- Task-management emails use `authorized_email_recipient_ids`:
   - recipients must be active users;
   - recipients must be current workspace members;
   - Viewers are excluded from task emails;
@@ -254,45 +321,57 @@ Option 2 is **not implemented** because the task instructions require explicit a
 
 ---
 
-## 13. Database Migrations
+## 14. Database Migrations
 
-**Revision:** `9c4e7f1a2b3d` (`phase 7 advanced task management tables and indexes`), down revision `f7c2a9d4e6b1`.
+### `9c4e7f1a2b3d` — Phase 7 advanced task management tables and indexes
 
-Why required:
+Down revision: `f7c2a9d4e6b1`.
 
-- Labels, task-label links, checklist items, task dependencies and task comments are new concepts with no existing tables.
-- Per-task history needs a composite audit index for efficient filter queries.
-- The composite task index supports workspace task lists filtered by archive state and due date.
-- Priority `critical` needed no schema change because `tasks.priority` is a non-native `varchar(20)` without a database check constraint.
+Creates:
 
-Upgrade creates:
-
-- `labels` with unique `(workspace_id, name_normalized)` and indexes on `workspace_id`, `created_by_id`.
-- `task_labels` with unique `(task_id, label_id)` and indexes on `task_id`, `label_id`.
+- `labels` and `task_labels` — later removed by `c8f3a1d6e4b2`. They remain in this historical revision so existing databases that already applied it stay consistent.
 - `task_checklist_items` with index on `task_id` and `(task_id, position)`.
 - `task_dependencies` with unique pair, self-dependency check constraint and indexes on both task columns.
 - `task_comments` with indexes on workspace, task, author and `(task_id, created_at)`.
 - `ix_audit_logs_workspace_entity` on `audit_logs (workspace_id, entity_type, entity_id, created_at)`.
 - `ix_tasks_workspace_archived_due` on `tasks (workspace_id, archived_at, due_date)`.
 
-Existing records:
+### `c8f3a1d6e4b2` — Phase 7 remove labels
 
-- No existing table columns were changed or dropped.
-- Existing tasks start with no labels, no checklist items, no dependencies and no comments.
+Down revision: `9c4e7f1a2b3d`.
+
+Upgrade drops the label indexes and tables:
+
+- drops `ix_task_labels_task_id`, `ix_task_labels_label_id`;
+- drops table `task_labels`;
+- drops `ix_labels_workspace_id`, `ix_labels_created_by_id`;
+- drops table `labels`.
+
+No other tables, columns, constraints or data are changed.
+
+Downgrade recreates the empty `labels` and `task_labels` tables with the original schema, indexes and constraints. It does not restore deleted label values.
+
+### Existing records and data loss
+
+- No existing non-label table columns were changed or dropped.
+- Existing tasks start with no checklist items, no dependencies and no comments.
 - Existing priority values remain valid.
+- Comment, checklist and dependency data is preserved by the label-removal migration.
+- **Data-loss note:** upgrading `c8f3a1d6e4b2` permanently removes label definitions and task-label links. Downgrading `9c4e7f1a2b3d` drops all Phase 7 collaboration tables and data. Take a backup before production use.
 
-Downgrade drops the new indexes and tables. **Data-loss note:** downgrade removes label definitions, task-label links, checklist content, dependency links and comments. Do not run downgrade on production data without a backup. All foreign keys cascade from tasks/workspaces/labels appropriately.
+### Migration tests executed
 
-Migration test executed on a temporary SQLite database:
+On a temporary SQLite database:
 
-1. `alembic upgrade head` — passed, reached `9c4e7f1a2b3d`.
-2. `alembic downgrade -1` — passed, returned to `f7c2a9d4e6b1`.
-3. `alembic upgrade head` — passed again.
-4. Temporary database file was deleted after the test.
+1. `alembic upgrade head` — passed, reached `c8f3a1d6e4b2`.
+2. Checked tables at head — `tasks` and `task_comments` present; `labels` and `task_labels` absent.
+3. `alembic downgrade -1` — passed, returned to `9c4e7f1a2b3d`; `labels` and `task_labels` recreated.
+4. `alembic upgrade head` — passed again; final revision `c8f3a1d6e4b2`.
+5. Temporary database file deleted after the test.
 
 ---
 
-## 14. API Changes
+## 15. API Changes
 
 ### Task list
 
@@ -301,27 +380,22 @@ Migration test executed on a temporary SQLite database:
 - `unassigned: bool`
 - `created_by_id: UUID`
 - `created_by_me: bool`
-- `label_id: UUID`
 - `timezone_offset_minutes: int` (-840 to 840)
 - `sort: due_date | priority | title | created_at | updated_at` (default `due_date`)
 - `order: asc | desc` (optional; per-sort default)
 
+Removed: `label_id`.
+
 `TaskResponse` gains:
 
 - `assignee_is_workspace_member: bool | null`
-- `labels: [{id, name, color}]`
 - `checklist_items`, `checklist_total`, `checklist_done`
 - `blocked_by`, `blocks` (task id, workspace id, title, status, is_archived)
 - `comment_count`
 
-`TaskCreateRequest` and `TaskUpdateRequest` gain `label_ids`. `TaskCreateRequest` rejects `status=completed`.
+Removed: `labels`.
 
-### Labels
-
-- `GET /api/v1/labels?workspace_id=...`
-- `POST /api/v1/labels`
-- `PATCH /api/v1/labels/{label_id}`
-- `DELETE /api/v1/labels/{label_id}`
+Removed from `TaskCreateRequest` and `TaskUpdateRequest`: `label_ids`. `TaskCreateRequest` still rejects `status=completed`.
 
 ### Task collaboration
 
@@ -334,39 +408,50 @@ Migration test executed on a temporary SQLite database:
 
 ### Audit
 
-`GET /api/v1/audit` gains optional `entity_type` and `entity_id` query parameters. No response schema changes.
+`GET /api/v1/audit` gains optional `entity_type` and `entity_id` query parameters. No response schema changes. The `label` category mapping was removed.
+
+### Removed endpoints
+
+- `GET /api/v1/labels`
+- `POST /api/v1/labels`
+- `PATCH /api/v1/labels/{label_id}`
+- `DELETE /api/v1/labels/{label_id}`
 
 ---
 
-## 15. Files Modified and Created
+## 16. Files Modified and Created
 
 ### Backend created
 
-- `backend/app/models/label.py`
 - `backend/app/models/task_checklist_item.py`
 - `backend/app/models/task_dependency.py`
 - `backend/app/models/task_comment.py`
+- `backend/app/services/task_collab_service.py`
+- `backend/alembic/versions/9c4e7f1a2b3d_phase7_advanced_task_management.py`
+- `backend/alembic/versions/c8f3a1d6e4b2_phase7_remove_labels.py`
+- `backend/app/tests/test_phase7_task_management.py`
+
+### Backend removed (final improvements)
+
+- `backend/app/models/label.py`
 - `backend/app/schemas/label.py`
 - `backend/app/services/label_service.py`
-- `backend/app/services/task_collab_service.py`
 - `backend/app/api/v1/routers/labels.py`
-- `backend/alembic/versions/9c4e7f1a2b3d_phase7_advanced_task_management.py`
-- `backend/app/tests/test_phase7_task_management.py`
 
 ### Backend modified
 
-- `backend/app/models/task.py` (critical priority, new relationships)
+- `backend/app/models/task.py` (critical priority, checklist/comments relationships)
 - `backend/app/models/notification.py` (new notification types)
-- `backend/app/db/base.py` (register new models)
-- `backend/app/schemas/task.py` (new fields and request schemas)
-- `backend/app/services/task_service.py` (security fixes, filters, sorting, priority, audit, notifications, dependencies, labels)
+- `backend/app/db/base.py` (register models; Label exports removed)
+- `backend/app/schemas/task.py` (new fields and request schemas; label fields removed)
+- `backend/app/services/task_service.py` (security fixes, filters, sorting, priority, audit, notifications, dependencies; label logic removed)
 - `backend/app/services/notification_service.py` (task notification type set)
-- `backend/app/services/audit_service.py` (entity filters, label category)
-- `backend/app/services/workspace_service.py` (workspace delete cleanup for new tables)
+- `backend/app/services/audit_service.py` (entity filters; label category removed)
+- `backend/app/services/workspace_service.py` (workspace delete cleanup for new tables; label cleanup removed)
 - `backend/app/services/dashboard_service.py`, `project_service.py`, `event_service.py` (pass DB session to task serializer)
-- `backend/app/api/v1/routers/tasks.py` (query params and checklist/dependency/comment routes)
+- `backend/app/api/v1/routers/tasks.py` (query params and checklist/dependency/comment routes; label param removed)
 - `backend/app/api/v1/routers/audit.py` (entity filters)
-- `backend/app/api/v1/router.py` (register labels router)
+- `backend/app/api/v1/router.py` (labels router removed)
 - Existing tests updated to complete tasks through the workflow instead of creating them as completed:
   - `test_tasks_and_dashboard.py`
   - `test_projects_and_events.py`
@@ -376,20 +461,23 @@ Migration test executed on a temporary SQLite database:
 
 ### Frontend created
 
-- `frontend/src/services/labelApi.ts`
 - `frontend/src/test/Phase7TaskManagement.test.tsx`
+
+### Frontend removed (final improvements)
+
+- `frontend/src/services/labelApi.ts`
 
 ### Frontend modified
 
-- `frontend/src/types/api.ts` (critical priority, labels, checklist, dependencies, comments, sort/filter params, notification types, audit filters)
-- `frontend/src/services/taskApi.ts` (query builder, checklist/dependency/comment methods)
+- `frontend/src/types/api.ts` (critical priority, checklist, dependencies, comments, sort/filter params, notification types, audit filters; label types and fields removed)
+- `frontend/src/services/taskApi.ts` (query builder, checklist/dependency/comment methods; label query removed)
 - `frontend/src/services/auditApi.ts` (entity filters)
 - `frontend/src/features/tasks/TaskBadges.tsx` (critical priority)
-- `frontend/src/features/tasks/TasksPage.tsx` (filters, sort, debounce, labels, checklist progress, removed assignee)
-- `frontend/src/features/tasks/TaskDetailsPage.tsx` (priority, labels, checklist, dependencies, comments, history)
-- `frontend/src/features/tasks/TaskFormModal.tsx` (critical priority, create status options, labels)
-- `frontend/src/features/audit/auditHelpers.ts` (new action labels and label category)
-- `frontend/src/styles/global.css` (new task sections and critical badge styles)
+- `frontend/src/features/tasks/TasksPage.tsx` (filters, sort, debounce, checklist progress, removed assignee; labels removed)
+- `frontend/src/features/tasks/TaskDetailsPage.tsx` (two-column layout, task details, priority, checklist, dependencies, comments with immediate updates, history; labels removed)
+- `frontend/src/features/tasks/TaskFormModal.tsx` (critical priority, create status options; labels removed)
+- `frontend/src/features/audit/auditHelpers.ts` (new action labels; label category/action removed)
+- `frontend/src/styles/global.css` (new task detail layout, comment styles and responsive rules; label styles removed)
 - `frontend/package.json` (test script runs Vitest files sequentially for stable local runs)
 
 ### Documentation
@@ -400,7 +488,7 @@ No attachment models, storage providers or parent-child subtask tables were adde
 
 ---
 
-## 16. Test Results
+## 17. Test Results
 
 All checks below were executed in this workspace.
 
@@ -408,7 +496,7 @@ All checks below were executed in this workspace.
 
 Command: `python -m pytest -q` (from `backend/`, project venv)
 
-Result: **63 passed, 1 warning** (the warning is the existing Starlette TestClient deprecation notice; unrelated to Phase 7).
+Result: **64 passed, 1 warning** (the warning is the existing Starlette TestClient deprecation notice; unrelated to Phase 7).
 
 New regression tests in `backend/app/tests/test_phase7_task_management.py` cover:
 
@@ -419,7 +507,7 @@ New regression tests in `backend/app/tests/test_phase7_task_management.py` cover
 - unassigned and creator filters;
 - title sorting and wildcard-safe search;
 - removed member task detail flag, completion email blocking, reminder email blocking and notification blocking;
-- label CRUD, duplicate name rejection, RBAC, cross-workspace rejection, attachment/filter, delete and audit;
+- labels removed: `/api/v1/labels` routes return 404, OpenAPI has no label routes/schemas/fields, task create/list/update work without label fields, and label tables are absent from the application schema;
 - checklist CRUD, permissions, progress, audit and archive/restore preservation;
 - dependency add/remove, self-dependency, cross-workspace rejection, cycle prevention, completion blocking, unblocking notification and audit;
 - comments create/list/edit/delete, ownership, Viewer denial, cross-workspace 404, notifications, no comment email and audit;
@@ -429,31 +517,36 @@ New regression tests in `backend/app/tests/test_phase7_task_management.py` cover
 
 Command: `npm test` (runs `vitest run --fileParallelism=false`)
 
-Result: **16 test files passed, 73 tests passed.**
+Result: **16 test files passed, 77 tests passed.**
 
-New tests in `frontend/src/test/Phase7TaskManagement.test.tsx` cover:
+`frontend/src/test/Phase7TaskManagement.test.tsx` covers:
 
 - critical priority display and filter option;
-- priority, unassigned, creator, label filters;
+- priority, unassigned and creator filters;
 - priority sorting and direction;
 - search debounce;
-- labels, checklist progress, dependency display, comments and history in Task Details;
+- no Labels references in the Tasks page, task creation form, task editing form, Task Details, and CSS;
+- checklist progress, dependency display, comments and history in Task Details;
 - checklist toggle/add, dependency add, comment add and priority edit calls;
 - Viewer read-only controls;
-- workspace switching and task query scoping.
+- workspace switching and task query scoping;
+- comment immediate add, loading state, duplicate-submit prevention, input clearing, and failed-add rollback with error message;
+- comment immediate edit and delete, with reconciliation and no full-page reload;
+- Task Details two-column structure: left column has Description, Checklist, Comments; right column has Task Details, Dependencies, Task History;
+- responsive CSS rules: two-column desktop grid, `960px` single-column stacking with logical card order, and absence of removed label CSS classes.
 
-### TypeScript and build
+### Build and type checks
 
+- `npm run build` (`tsc -b && vite build`) — passed; Vite built 1649 modules and produced `dist/index.html`, CSS and JS bundle.
 - `npx tsc --noEmit` — exit code 0.
-- `npm run build` (`tsc -b && vite build`) — passed; Vite built 1650 modules and produced `dist/index.html`, CSS and JS bundle.
 
 ### Migration
 
-- Temporary SQLite database: upgrade to head, downgrade one revision, upgrade to head — all passed. Head is `9c4e7f1a2b3d`.
+- Temporary SQLite database: upgrade to `c8f3a1d6e4b2`, verify label tables absent, downgrade one revision, verify label tables recreated, upgrade again — all passed. Final head is `c8f3a1d6e4b2`.
 
 ---
 
-## 17. Known Limitations
+## 18. Known Limitations
 
 - **Removed member assignments are not auto-cleared.** They remain stored but are marked as removed in responses/UI, and task emails/notifications skip them. Auto-unassignment needs explicit policy approval.
 - **No Brevo daily quota enforcement.** The 300/day limit is not tracked by a persisted application counter. No emails are silently discarded; quota handling should be added before adding many new email triggers.
@@ -461,19 +554,19 @@ New tests in `frontend/src/test/Phase7TaskManagement.test.tsx` cover:
 - **Task creation still allows `blocked` as an initial status.** Only `completed` is rejected on create, to preserve existing tests and behaviour. New-task UI offers only To Do and In Progress.
 - **No standalone task archive or restore endpoint.** Archive/restore remains parent project/event cascade; new data survives that cascade. Task list still hides archived tasks; Owner can open archived tasks directly.
 - **Due Today timezone support relies on a client-supplied offset.** Server storage and overdue checks remain UTC. Tasks still do not store a per-task timezone.
-- **Comments are plain text and paginated.** No replies, mentions, rich text or attachments.
+- **Comments are plain text and paginated.** No replies, mentions, rich text or attachments. The list moves to the newest page after adding when the user is not already on it.
 - **Checklists are simple items, not assignable subtasks.** They do not affect project/event progress percentages or task status.
 - **Dependencies only block completion.** They do not auto-change status to `blocked`, to keep the existing four-status workflow.
-- **Label management is Owner/Admin only.** Members can attach existing labels to tasks they can edit.
 - **Files attachments are not implemented.** No storage provider or attachment table exists.
+- **Label removal migration drops label data.** Upgrade is not reversible for data; downgrade only recreates empty tables.
 - **Full frontend suite runs sequentially.** `frontend/package.json` uses `--fileParallelism=false` because parallel jsdom workers caused timeouts on this machine. No test logic was weakened.
-- **No browser/visual verification was done.** UI was verified by component tests, typecheck and production build only.
+- **No browser/visual verification was done.** Layout and responsiveness were checked by DOM structure tests, CSS rule assertions, typecheck and production build only. A manual browser check at desktop and mobile sizes is still recommended.
 - **Existing unrelated warning:** Starlette TestClient deprecation warning remains in backend test output.
 
 ---
 
-## 18. Git Operations
+## 19. Git Operations
 
-- A local feature branch, `feature/phase-7-advanced-task-management`, was created from the latest fetched `origin/DEV` as requested.
+- A local feature branch, `feature/phase-7-advanced-task-management`, was created from the latest fetched `origin/DEV` as requested earlier.
 - No commits, pushes, pull requests, merges or deployments were performed.
 - Pre-existing untracked files were left untouched.

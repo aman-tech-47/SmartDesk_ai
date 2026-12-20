@@ -14,12 +14,10 @@ import { ErrorAlert } from "../../components/ui/ErrorAlert";
 import { LoadingState } from "../../components/ui/LoadingState";
 import { ReadOnlyNotice } from "../../components/ui/PermissionNotice";
 import { eventApi } from "../../services/eventApi";
-import { labelApi } from "../../services/labelApi";
 import { projectApi } from "../../services/projectApi";
 import { taskApi } from "../../services/taskApi";
 import { workspaceApi } from "../../services/workspaceApi";
 import type {
-  Label,
   Project,
   Task,
   TaskDueFilter,
@@ -124,9 +122,6 @@ export function TasksPage() {
   const [creatorFilter, setCreatorFilter] = useState<string>(
     () => searchParams.get("creator") ?? ""
   );
-  const [labelFilter, setLabelFilter] = useState<string>(
-    () => searchParams.get("label_id") ?? ""
-  );
   const [projectFilter, setProjectFilter] = useState<string>(
     () => searchParams.get("project_id") ?? ""
   );
@@ -148,7 +143,6 @@ export function TasksPage() {
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [events, setEvents] = useState<WorkspaceEvent[]>([]);
-  const [labels, setLabels] = useState<Label[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -185,17 +179,11 @@ export function TasksPage() {
 
   const loadWorkspaceLists = useCallback(async () => {
     if (!activeWorkspace) return;
-    const labelRequest =
-      typeof labelApi.list === "function"
-        ? labelApi.list(activeWorkspace.id)
-        : Promise.resolve({ items: [] as Label[], total: 0 });
-    const [membersRes, projectsRes, eventsRes, labelsRes] =
-      await Promise.allSettled([
-        workspaceApi.listMembers(activeWorkspace.id),
-        projectApi.list({ workspace_id: activeWorkspace.id, page_size: 100 }),
-        eventApi.list({ workspace_id: activeWorkspace.id, page_size: 100 }),
-        labelRequest,
-      ]);
+    const [membersRes, projectsRes, eventsRes] = await Promise.allSettled([
+      workspaceApi.listMembers(activeWorkspace.id),
+      projectApi.list({ workspace_id: activeWorkspace.id, page_size: 100 }),
+      eventApi.list({ workspace_id: activeWorkspace.id, page_size: 100 }),
+    ]);
     setMembers(
       membersRes.status === "fulfilled" && membersRes.value
         ? membersRes.value
@@ -209,11 +197,6 @@ export function TasksPage() {
     setEvents(
       eventsRes.status === "fulfilled" && eventsRes.value
         ? eventsRes.value.items ?? []
-        : []
-    );
-    setLabels(
-      labelsRes.status === "fulfilled" && labelsRes.value
-        ? labelsRes.value.items ?? []
         : []
     );
   }, [activeWorkspace]);
@@ -241,7 +224,6 @@ export function TasksPage() {
         created_by_me: createdByMe,
         created_by_id:
           !createdByMe && creatorFilter ? creatorFilter : undefined,
-        label_id: labelFilter || undefined,
         project_id: projectFilter || undefined,
         event_id: eventFilter || undefined,
         due_filter: dueFilter,
@@ -266,7 +248,6 @@ export function TasksPage() {
     priorityFilter,
     assigneeFilter,
     creatorFilter,
-    labelFilter,
     projectFilter,
     eventFilter,
     dueFilter,
@@ -293,7 +274,6 @@ export function TasksPage() {
       priorityFilter ||
       assigneeFilter ||
       creatorFilter ||
-      labelFilter ||
       projectFilter ||
       eventFilter ||
       dueFilter
@@ -306,7 +286,6 @@ export function TasksPage() {
     setPriorityFilter("");
     setAssigneeFilter("");
     setCreatorFilter("");
-    setLabelFilter("");
     setProjectFilter("");
     setEventFilter("");
     setDueFilter("");
@@ -555,23 +534,6 @@ export function TasksPage() {
 
             <select
               className="form-input"
-              aria-label="Filter by label"
-              value={labelFilter}
-              onChange={(e) => {
-                setLabelFilter(e.target.value);
-                setPage(1);
-              }}
-            >
-              <option value="">All labels</option>
-              {labels.map((label) => (
-                <option key={label.id} value={label.id}>
-                  {label.name}
-                </option>
-              ))}
-            </select>
-
-            <select
-              className="form-input"
               aria-label="Sort tasks by"
               value={sort}
               onChange={(e) => {
@@ -728,11 +690,6 @@ export function TasksPage() {
                                 Event: {task.event.title}
                               </Link>
                             )}
-                            {(task.labels ?? []).map((label) => (
-                              <span key={label.id} className="label-chip">
-                                {label.name}
-                              </span>
-                            ))}
                             {checklistTotal > 0 && (
                               <span className="context-chip">
                                 Checklist {checklistDone}/{checklistTotal}

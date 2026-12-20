@@ -49,7 +49,6 @@ def get_tasks(
     unassigned: bool = Query(default=False),
     created_by_id: UUID | None = Query(default=None),
     created_by_me: bool = Query(default=False),
-    label_id: UUID | None = Query(default=None),
     project_id: UUID | None = Query(default=None),
     event_id: UUID | None = Query(default=None),
     due_filter: TaskDueFilter | None = Query(default=None),
@@ -77,7 +76,6 @@ def get_tasks(
         unassigned=unassigned,
         created_by_id=created_by_id,
         created_by_me=created_by_me,
-        label_id=label_id,
         project_id=project_id,
         event_id=event_id,
         due_filter=due_filter,
@@ -116,7 +114,7 @@ def patch_task(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> TaskResponse:
-    """Update a task's fields, labels, status, priority, due date, or assignee."""
+    """Update a task's fields, status, priority, due date, or assignee."""
     return update_task(db, task_id, current_user, payload)
 
 

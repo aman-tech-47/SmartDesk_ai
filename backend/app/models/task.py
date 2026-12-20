@@ -106,12 +106,6 @@ class Task(Base):
     event = relationship("Event")
     assignee = relationship("User", foreign_keys=[assignee_id])
     created_by = relationship("User", foreign_keys=[created_by_id])
-    label_links = relationship(
-        "TaskLabel",
-        back_populates="task",
-        cascade="all, delete-orphan",
-        passive_deletes=True,
-    )
     checklist_items = relationship(
         "TaskChecklistItem",
         back_populates="task",
