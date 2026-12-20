@@ -27,7 +27,10 @@ from app.services.authorization import ensure_membership, ensure_workspace_capab
 from app.services.email import EmailService
 from app.services.email.formatting import format_event_schedule
 from app.services.locking import acquire_sqlite_write_lock
-from app.services.notification_service import notify_users
+from app.services.notification_service import (
+    authorized_email_recipient_ids,
+    notify_users,
+)
 from app.services.task_service import (
     ensure_utc,
     serialize_task,
@@ -284,6 +287,9 @@ def create_event(
             participant_user is not None
             and participant_user.is_active
             and participant_user.id != current_user.id
+            and authorized_email_recipient_ids(
+                db, loaded.workspace_id, [participant_user.id]
+            )
         ):
             invite_mail = email_service.build_event_invitation_email(
                 recipient_name=participant_user.full_name,
@@ -301,6 +307,9 @@ def create_event(
                 rendered=invite_mail,
                 category="calendar",
                 user_id=participant_user.id,
+                idempotency_key=(
+                    f"event-invitation:{loaded.id}:{participant_user.id}"
+                ),
             )
 
     return serialize_event(loaded, {})
@@ -541,6 +550,9 @@ def update_event(
             and participant_user.is_active
             and participant_user.id not in previous_participant_ids
             and participant_user.id != current_user.id
+            and authorized_email_recipient_ids(
+                db, refreshed.workspace_id, [participant_user.id]
+            )
         ):
             added_participant_ids.add(participant_user.id)
             invite_mail = email_service.build_event_invitation_email(
@@ -559,6 +571,10 @@ def update_event(
                 rendered=invite_mail,
                 category="calendar",
                 user_id=participant_user.id,
+                idempotency_key=(
+                    f"event-invitation:{refreshed.id}:{state_key}:"
+                    f"{participant_user.id}"
+                ),
             )
 
     details_changed = any(
@@ -585,6 +601,16 @@ def update_event(
             if p_user is not None and p_user.is_active and p_user.id not in excluded:
                 update_recipients[p_user.id] = p_user
 
+        allowed_ids = set(
+            authorized_email_recipient_ids(
+                db, refreshed.workspace_id, list(update_recipients.keys())
+            )
+        )
+        update_recipients = {
+            uid: user
+            for uid, user in update_recipients.items()
+            if uid in allowed_ids
+        }
         for uid, recipient_user in update_recipients.items():
             upd_mail = email_service.build_event_updated_email(
                 recipient_name=recipient_user.full_name,
@@ -602,6 +628,9 @@ def update_event(
                 rendered=upd_mail,
                 category="calendar",
                 user_id=uid,
+                idempotency_key=(
+                    f"event-updated:{refreshed.id}:{state_key}:{uid}"
+                ),
             )
 
     stats_map = event_task_stats_map(
@@ -688,6 +717,14 @@ def archive_event(
                 and participant_user.id != current_user.id
             ):
                 email_recipients[participant_user.id] = participant_user
+        allowed_ids = set(
+            authorized_email_recipient_ids(
+                db, refreshed.workspace_id, list(email_recipients.keys())
+            )
+        )
+        email_recipients = {
+            uid: user for uid, user in email_recipients.items() if uid in allowed_ids
+        }
         for uid, recipient_user in email_recipients.items():
             cancelled_mail = email_service.build_event_cancelled_email(
                 recipient_name=recipient_user.full_name,

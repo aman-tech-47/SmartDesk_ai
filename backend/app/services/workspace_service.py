@@ -42,6 +42,7 @@ from app.services.audit_service import record_audit
 from app.services.email import EmailService
 from app.services.locking import acquire_sqlite_write_lock
 from app.services.notification_service import (
+    authorized_email_recipient_ids,
     notify_users,
     notify_workspace_members,
 )
@@ -578,7 +579,12 @@ def accept_invitation(
 
     email_service = EmailService()
 
-    if inviter is not None and inviter.is_active and inviter.id != current_user.id:
+    if (
+        inviter is not None
+        and inviter.is_active
+        and inviter.id != current_user.id
+        and authorized_email_recipient_ids(db, invitation.workspace_id, [inviter.id])
+    ):
         accepted_mail = email_service.build_invitation_accepted_email(
             recipient_name=inviter.full_name,
             workspace_name=workspace_name,
@@ -610,6 +616,9 @@ def accept_invitation(
                 admin_user is None
                 or not admin_user.is_active
                 or admin_user.id in notified_ids
+                or not authorized_email_recipient_ids(
+                    db, invitation.workspace_id, [admin_user.id]
+                )
             ):
                 continue
             notified_ids.add(admin_user.id)
@@ -845,7 +854,9 @@ def remove_workspace_member(
     )
     db.commit()
 
-    if target_user is not None and target_user.is_active:
+    if target_user is not None and authorized_email_recipient_ids(
+        db, workspace.id, [target_user.id], allow_non_member=True
+    ):
         email_service = EmailService()
         removed_mail = email_service.build_workspace_member_removed_email(
             recipient_name=target_user.full_name,
@@ -858,6 +869,10 @@ def remove_workspace_member(
             rendered=removed_mail,
             category="workspace",
             user_id=target_user.id,
+            idempotency_key=(
+                f"workspace-member-removed:{target_membership_id}:"
+                f"{target_user.id}"
+            ),
         )
 
 

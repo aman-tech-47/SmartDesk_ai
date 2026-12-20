@@ -28,7 +28,11 @@ from app.services.authorization import ensure_membership, ensure_workspace_capab
 from app.services.email import EmailService
 from app.services.email.formatting import format_datetime_label
 from app.services.locking import acquire_sqlite_write_lock
-from app.services.notification_service import add_notification, notify_users
+from app.services.notification_service import (
+    add_notification,
+    authorized_email_recipient_ids,
+    notify_users,
+)
 
 
 ALLOWED_TASK_STATUS_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
@@ -367,7 +371,17 @@ def create_task(
     db.commit()
 
     loaded = _load_task_for_user_or_404(db, task.id, current_user)
-    if loaded.assignee is not None and loaded.assignee.id != current_user.id and loaded.assignee.is_active:
+    allowed_recipients = (
+        authorized_email_recipient_ids(
+            db,
+            loaded.workspace_id,
+            [loaded.assignee.id],
+            task_notification=True,
+        )
+        if loaded.assignee is not None and loaded.assignee.id != current_user.id
+        else []
+    )
+    if loaded.assignee is not None and allowed_recipients:
         workspace = db.get(Workspace, loaded.workspace_id)
         email_service = EmailService()
         rendered = email_service.build_task_assigned_email(
@@ -385,6 +399,7 @@ def create_task(
             rendered=rendered,
             category="task",
             user_id=loaded.assignee.id,
+            idempotency_key=f"task-assigned:{loaded.id}:{loaded.assignee.id}",
         )
 
     return serialize_task(loaded)
@@ -632,7 +647,12 @@ def update_task(
         and refreshed.assignee is not None
         and refreshed.assignee.id != previous_assignee_id
         and refreshed.assignee.id != current_user.id
-        and refreshed.assignee.is_active
+        and authorized_email_recipient_ids(
+            db,
+            refreshed.workspace_id,
+            [refreshed.assignee.id],
+            task_notification=True,
+        )
     ):
         due_label = format_datetime_label(refreshed.due_date)
         if previous_assignee_id is None:
@@ -661,6 +681,10 @@ def update_task(
             rendered=assign_mail,
             category="task",
             user_id=refreshed.assignee.id,
+            idempotency_key=(
+                f"task-assigned:{refreshed.id}:{state_key}:"
+                f"{refreshed.assignee.id}"
+            ),
         )
 
     if (
@@ -675,6 +699,17 @@ def update_task(
                 and candidate.id != current_user.id
             ):
                 recipients[candidate.id] = candidate
+        allowed_ids = set(
+            authorized_email_recipient_ids(
+                db,
+                refreshed.workspace_id,
+                list(recipients.keys()),
+                task_notification=True,
+            )
+        )
+        recipients = {
+            uid: user for uid, user in recipients.items() if uid in allowed_ids
+        }
         for recipient_user in recipients.values():
             completed_mail = email_service.build_task_completed_email(
                 recipient_name=recipient_user.full_name,
@@ -689,6 +724,10 @@ def update_task(
                 rendered=completed_mail,
                 category="task",
                 user_id=recipient_user.id,
+                idempotency_key=(
+                    f"task-completed:{refreshed.id}:{state_key}:"
+                    f"{recipient_user.id}"
+                ),
             )
 
     return serialize_task(refreshed)

@@ -18,6 +18,15 @@ from app.schemas.notification import (
 )
 from app.services.authorization import ensure_membership
 
+TASK_NOTIFICATION_TYPES = frozenset(
+    {
+        NotificationType.TASK_ASSIGNED,
+        NotificationType.TASK_COMPLETED,
+        NotificationType.TASK_DUE_SOON,
+        NotificationType.TASK_OVERDUE,
+    }
+)
+
 
 def _ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
@@ -133,6 +142,55 @@ def active_workspace_member_ids(
     return list(db.scalars(query).all())
 
 
+def authorized_email_recipient_ids(
+    db: Session,
+    workspace_id: UUID,
+    user_ids: Iterable[UUID | None],
+    *,
+    task_notification: bool = False,
+    allow_non_member: bool = False,
+) -> list[UUID]:
+    """Return recipients allowed to get an email for a workspace event.
+
+    Every recipient must be an active user. Workspace notifications also
+    require a current workspace membership, and task notifications exclude
+    Viewers even when an old task assignment still references them.
+    Membership-removal and invitation emails can pass allow_non_member=True.
+    """
+    unique_ids = [
+        uid for uid in dict.fromkeys(user_ids) if uid is not None
+    ]
+    if not unique_ids:
+        return []
+
+    if allow_non_member:
+        active_ids = set(
+            db.scalars(
+                select(User.id).where(
+                    User.id.in_(unique_ids), User.is_active.is_(True)
+                )
+            ).all()
+        )
+        return [uid for uid in unique_ids if uid in active_ids]
+
+    query = (
+        select(WorkspaceMember.user_id, WorkspaceMember.role)
+        .join(User, User.id == WorkspaceMember.user_id)
+        .where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id.in_(unique_ids),
+            User.is_active.is_(True),
+        )
+    )
+    roles = {user_id: role for user_id, role in db.execute(query).all()}
+    return [
+        uid
+        for uid in unique_ids
+        if uid in roles
+        and not (task_notification and roles[uid] == WorkspaceRole.VIEWER)
+    ]
+
+
 def notify_users(
     db: Session,
     *,
@@ -178,13 +236,6 @@ def notify_users(
             ).all()
         }
 
-    task_notification_types = {
-        NotificationType.TASK_ASSIGNED,
-        NotificationType.TASK_COMPLETED,
-        NotificationType.TASK_DUE_SOON,
-        NotificationType.TASK_OVERDUE,
-    }
-
     created: list[Notification] = []
     for uid in unique_ids:
         user = users.get(uid)
@@ -193,7 +244,7 @@ def notify_users(
         if require_membership and uid not in member_roles:
             continue
         if (
-            notification_type in task_notification_types
+            notification_type in TASK_NOTIFICATION_TYPES
             and member_roles.get(uid) == WorkspaceRole.VIEWER
         ):
             continue
