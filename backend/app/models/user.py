@@ -39,3 +39,8 @@ class User(Base):
         cascade="all, delete-orphan",
     )
     owned_workspaces = relationship("Workspace", back_populates="owner")
+    identities = relationship(
+        "UserIdentity",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )

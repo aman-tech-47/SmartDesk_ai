@@ -72,6 +72,7 @@ function shouldAttemptRefresh(path: string): boolean {
   return (
     path !== "/auth/login" &&
     path !== "/auth/register" &&
+    path !== "/auth/google" &&
     path !== "/auth/refresh" &&
     path !== "/auth/logout"
   );

@@ -30,6 +30,10 @@ class Settings(BaseSettings):
 
     FRONTEND_URL: str = "http://localhost:5173"
 
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_AUTH_RATE_LIMIT_MAX_REQUESTS: int = 20
+    GOOGLE_AUTH_RATE_LIMIT_WINDOW_SECONDS: int = 300
+
     EMAIL_ENABLED: bool = False
     EMAIL_PROVIDER: Literal["smtp", "brevo"] = "smtp"
     BREVO_API_KEY: str = ""

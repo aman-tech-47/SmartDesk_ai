@@ -28,6 +28,7 @@ interface AuthContextValue {
   user: User | null;
   isLoading: boolean;
   login: (payload: LoginPayload) => Promise<User>;
+  loginWithGoogle: (credential: string) => Promise<User>;
   register: (payload: RegisterPayload) => Promise<RegisterResponse>;
   logout: () => Promise<void>;
   updateProfile: (fullName: string) => Promise<User>;
@@ -163,6 +164,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [scheduleRefresh]
   );
 
+  const loginWithGoogle = useCallback(
+    async (credential: string) => {
+      const res = await authApi.googleLogin(credential);
+      tokenStorage.set(res.access_token);
+      setUser(res.user);
+      scheduleRefresh(res.access_token);
+      return res.user;
+    },
+    [scheduleRefresh]
+  );
+
   const register = useCallback(
     async (payload: RegisterPayload) => {
       clearRefreshTimer();
@@ -196,11 +208,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       isLoading,
       login,
+      loginWithGoogle,
       register,
       logout,
       updateProfile,
     }),
-    [user, isLoading, login, register, logout, updateProfile]
+    [user, isLoading, login, loginWithGoogle, register, logout, updateProfile]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

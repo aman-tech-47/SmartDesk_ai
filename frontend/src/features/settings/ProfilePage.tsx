@@ -3,6 +3,10 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { ApiError } from "../../services/apiClient";
 import { authApi } from "../../services/authApi";
+import {
+  GoogleSignInButton,
+  getGoogleClientId,
+} from "../../components/auth/GoogleSignInButton";
 
 export function ProfilePage() {
   const { user, updateProfile, logout } = useAuth();
@@ -19,6 +23,10 @@ export function ProfilePage() {
   const [changingPassword, setChangingPassword] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
+
+  const [linkingGoogle, setLinkingGoogle] = useState(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
+  const [googleSuccess, setGoogleSuccess] = useState<string | null>(null);
 
   const initials = (user?.full_name || "U")
     .split(" ")
@@ -83,6 +91,25 @@ export function ProfilePage() {
       );
     } finally {
       setChangingPassword(false);
+    }
+  };
+
+  const handleLinkGoogle = async (credential: string) => {
+    if (linkingGoogle) return;
+    setGoogleError(null);
+    setGoogleSuccess(null);
+    setLinkingGoogle(true);
+    try {
+      const res = await authApi.linkGoogle(credential);
+      setGoogleSuccess(res.message);
+    } catch (err) {
+      setGoogleError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not link Google sign-in right now."
+      );
+    } finally {
+      setLinkingGoogle(false);
     }
   };
 
@@ -239,6 +266,36 @@ export function ProfilePage() {
           </form>
         </div>
       </div>
+
+      {getGoogleClientId() && (
+        <div className="card" style={{ marginTop: 18 }}>
+          <h2 className="section-heading">Google Sign-In</h2>
+          <p style={{ color: "var(--text-muted)", marginTop: 0 }}>
+            Link a Google account with the same email so you can sign in with
+            Google later.
+          </p>
+
+          {googleError && (
+            <div className="alert alert-error" role="alert">
+              <span>{googleError}</span>
+            </div>
+          )}
+          {googleSuccess && (
+            <div className="alert alert-success" role="status">
+              <span>{googleSuccess}</span>
+            </div>
+          )}
+
+          <GoogleSignInButton
+            onCredential={(credential) => void handleLinkGoogle(credential)}
+            onCancel={() => {
+              setGoogleSuccess(null);
+              setGoogleError("Google linking was cancelled. You can try again.");
+            }}
+            loading={linkingGoogle}
+          />
+        </div>
+      )}
     </div>
   );
 }

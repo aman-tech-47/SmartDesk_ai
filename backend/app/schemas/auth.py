@@ -37,6 +37,20 @@ class LoginRequest(BaseModel):
         return str(value).strip().lower()
 
 
+class GoogleAuthRequest(BaseModel):
+    """Payload containing a Google Identity Services ID token credential."""
+
+    credential: str = Field(min_length=1, max_length=8192)
+
+    @field_validator("credential")
+    @classmethod
+    def strip_credential(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Google credential cannot be empty.")
+        return cleaned
+
+
 class UserResponse(BaseModel):
     """Public representation of a user profile."""
 

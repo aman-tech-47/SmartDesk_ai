@@ -14,6 +14,7 @@ from app.models.task_comment import TaskComment
 from app.models.task_dependency import TaskDependency
 from app.models.user import User
 from app.models.user_email_preference import UserEmailPreference
+from app.models.user_identity import GOOGLE_PROVIDER, UserIdentity
 from app.models.workspace import (
     InvitationStatus,
     Workspace,
@@ -31,6 +32,7 @@ __all__ = [
     "EmailLogStatus",
     "Event",
     "EventParticipant",
+    "GOOGLE_PROVIDER",
     "InvitationStatus",
     "Note",
     "Notification",
@@ -48,6 +50,7 @@ __all__ = [
     "TaskStatus",
     "User",
     "UserEmailPreference",
+    "UserIdentity",
     "Workspace",
     "WorkspaceInvitation",
     "WorkspaceMember",
