@@ -1,8 +1,10 @@
 from datetime import UTC, datetime, timedelta
+import secrets
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -19,12 +21,14 @@ from app.core.security import (
 from app.models.auth_action_token import AuthActionToken, AuthTokenPurpose
 from app.models.refresh_session import RefreshSession
 from app.models.user import User
+from app.models.user_identity import GOOGLE_PROVIDER, UserIdentity
 from app.schemas.auth import (
     ChangePasswordRequest,
     LoginRequest,
     RegisterRequest,
     UserUpdateRequest,
 )
+from app.services import google_auth
 from app.services.email import EmailService
 
 
@@ -414,6 +418,170 @@ def authenticate_user(
 
     access_token = create_access_token(user.id)
     return user, access_token, raw_refresh, refresh_exp
+
+
+def _start_session_for_user(
+    db: Session, user: User
+) -> tuple[User, str, str, datetime]:
+    """Issue a normal Zuno access token and device refresh session."""
+    raw_refresh, refresh_exp = _create_refresh_session(db, user.id)
+    db.commit()
+    db.refresh(user)
+    return user, create_access_token(user.id), raw_refresh, refresh_exp
+
+
+def authenticate_with_google(
+    db: Session, credential: str
+) -> tuple[User, str, str, datetime]:
+    """Verify a Google ID token and start a normal Zuno session."""
+    claims = google_auth.verify_google_id_token(credential)
+
+    identity = db.scalar(
+        select(UserIdentity).where(
+            UserIdentity.provider == GOOGLE_PROVIDER,
+            UserIdentity.provider_subject == claims.subject,
+        )
+    )
+    if identity is not None:
+        user = db.get(User, identity.user_id)
+        if user is None or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This account has been deactivated.",
+            )
+        identity.provider_email = claims.email
+        identity.provider_name = claims.full_name
+        identity.avatar_url = claims.avatar_url
+        identity.updated_at = datetime.now(UTC)
+        db.add(identity)
+        return _start_session_for_user(db, user)
+
+    existing_user = db.scalar(select(User).where(User.email == claims.email))
+    if existing_user is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "An account with this email already exists. Sign in with your "
+                "password, then link Google sign-in from your profile."
+            ),
+        )
+
+    now = datetime.now(UTC)
+    full_name = (claims.full_name or claims.email.split("@", 1)[0])[:120]
+    try:
+        user = User(
+            full_name=full_name,
+            email=claims.email,
+            password_hash=hash_password(secrets.token_urlsafe(48)),
+            is_email_verified=True,
+            email_verified_at=now,
+        )
+        db.add(user)
+        db.flush()
+        db.add(
+            UserIdentity(
+                user_id=user.id,
+                provider=GOOGLE_PROVIDER,
+                provider_subject=claims.subject,
+                provider_email=claims.email,
+                provider_name=claims.full_name,
+                avatar_url=claims.avatar_url,
+            )
+        )
+        db.flush()
+        return _start_session_for_user(db, user)
+    except IntegrityError as exc:
+        db.rollback()
+        identity = db.scalar(
+            select(UserIdentity).where(
+                UserIdentity.provider == GOOGLE_PROVIDER,
+                UserIdentity.provider_subject == claims.subject,
+            )
+        )
+        if identity is not None:
+            user = db.get(User, identity.user_id)
+            if user is not None and user.is_active:
+                return _start_session_for_user(db, user)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "An account with this email already exists. Sign in with your "
+                "password, then link Google sign-in from your profile."
+            ),
+        ) from exc
+
+
+def link_google_identity(
+    db: Session, user: User, credential: str
+) -> None:
+    """Link a verified Google account to an authenticated Zuno user."""
+    try:
+        claims = google_auth.verify_google_id_token(credential)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=exc.detail,
+            ) from exc
+        raise
+
+    if claims.email != user.email.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Google account email must match your Zuno account email.",
+        )
+
+    now = datetime.now(UTC)
+    identity = db.scalar(
+        select(UserIdentity).where(
+            UserIdentity.provider == GOOGLE_PROVIDER,
+            UserIdentity.provider_subject == claims.subject,
+        )
+    )
+    if identity is not None:
+        if identity.user_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This Google account is already linked to another Zuno account.",
+            )
+        identity.provider_email = claims.email
+        identity.provider_name = claims.full_name
+        identity.avatar_url = claims.avatar_url
+        identity.updated_at = now
+        db.add(identity)
+        db.commit()
+        return
+
+    linked_google = db.scalar(
+        select(UserIdentity).where(
+            UserIdentity.user_id == user.id,
+            UserIdentity.provider == GOOGLE_PROVIDER,
+        )
+    )
+    if linked_google is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Your account already has a Google sign-in linked.",
+        )
+
+    db.add(
+        UserIdentity(
+            user_id=user.id,
+            provider=GOOGLE_PROVIDER,
+            provider_subject=claims.subject,
+            provider_email=claims.email,
+            provider_name=claims.full_name,
+            avatar_url=claims.avatar_url,
+        )
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This Google account could not be linked. Please try again.",
+        ) from exc
 
 
 def refresh_user_session(
