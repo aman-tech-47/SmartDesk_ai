@@ -33,11 +33,15 @@ import { InviteAcceptPage } from "../features/workspaces/InviteAcceptPage";
 import { WorkspaceOnboardingPage } from "../features/workspaces/WorkspaceOnboardingPage";
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, isReconnecting } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
     return <LoadingState label="Checking your session..." />;
+  }
+
+  if (!user && isReconnecting) {
+    return <LoadingState label="Connection problem. Reconnecting..." />;
   }
 
   if (!user) {
@@ -54,10 +58,14 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
 }
 
 function PublicOnlyRoute({ children }: { children: ReactNode }) {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, isReconnecting } = useAuth();
 
   if (isLoading) {
     return <LoadingState label="Loading Zuno..." />;
+  }
+
+  if (!user && isReconnecting) {
+    return <LoadingState label="Connection problem. Reconnecting..." />;
   }
 
   if (user) {

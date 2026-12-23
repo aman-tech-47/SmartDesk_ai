@@ -138,7 +138,47 @@ Alembic migration:
   * **Password change**: Expose/handle post-password-change sign-out cleanly if cookie is cleared on password change (or refresh state cleanly).
   * **Silent refresh**: A routine background refresh must not change the `user` object reference. Keep the previous `user` object when the refreshed `user.id` is the same. Consumers (`WorkspaceContext`, `AppShell`) must depend on the stable `user.id`, not the `user` object. A routine refresh must not trigger a workspace reload, must not set the loading state, and must not unmount the current page, open modals, or unsaved form data.
 
-### 3.4 Cross-Site Deployment Note (Vercel ↔ Render)
+### 3.4 Network Failure Resilience (Branch `feature/auth-refresh-resilience`)
+
+Temporary connectivity problems must never sign out an authenticated user. Only a confirmed authentication rejection clears the session.
+
+#### Three-state refresh result (`frontend/src/services/apiClient.ts`)
+
+`runSingleFlightRefresh()` and the registered refresh handler return `RefreshResult`:
+
+* `SUCCESS`: a new access token (and user when available).
+* `INVALID_SESSION`: a confirmed HTTP `401` or `403` from `/auth/refresh`.
+* `TEMPORARY_FAILURE`: no HTTP response (network, DNS, timeout, offline) or any other non-`401`/`403` response (`5xx`, gateway errors, rate limits, malformed `200`).
+
+`classifyRefreshError()` maps thrown refresh errors to the same three states. A missing HTTP response is never treated as an authentication rejection.
+
+#### Frontend behavior (`frontend/src/app/AuthContext.tsx`, `frontend/src/app/App.tsx`)
+
+* `performRefresh` handles the three states. Only `INVALID_SESSION` clears the user, the in-memory token, the proactive timer, and schedules no more retries. `TEMPORARY_FAILURE` keeps the existing user and access token.
+* Temporary failures set `isReconnecting` and schedule a controlled retry with exponential backoff: 1s, 2s, 4s, 8s, 16s, then capped at 30s. There are no rapid repeated retries.
+* Scheduled proactive refresh, startup restore refresh, and reactive `401` refresh all call `runSingleFlightRefresh()`, so they share one in-flight refresh promise.
+* The browser `online` event triggers an immediate refresh for an active session. When a tab becomes visible again (`visibilitychange`), the app rechecks refresh: it retries a pending temporary failure, refreshes when the token is missing or due, and otherwise reschedules the proactive timer.
+* Startup restore keeps the existing behavior: if an access token exists in memory it calls `authApi.getMe()`, otherwise it uses the shared refresh. If restoration fails temporarily, the app keeps the token and shows a recoverable `Connection problem. Reconnecting...` loading state in `ProtectedRoute` and `PublicOnlyRoute` instead of redirecting to `/login`.
+* During a reactive `401`, if refresh fails temporarily, the failed request throws `ApiError` with status `0` and the connection message. The session is kept. Only a confirmed invalid session clears the session and redirects to `/login`.
+* While a user is signed in, a temporary refresh failure does not unmount the app shell, reload the page, or change the current route. Open modals, form inputs, and drafts stay in place. A successful retry updates the access token only; when the user ID is unchanged, the user reference stays the same and workspaces do not reload. The user continues from the same page and data.
+* Logout, login, registration, Google Sign-In, token rotation, refresh cookies, and RBAC behavior are unchanged.
+
+#### Tests (`frontend/src/test/AuthRefreshResilience.test.tsx`)
+
+* Network disconnected during proactive refresh.
+* Network disconnected during startup restoration.
+* Network disconnected during reactive `401` refresh.
+* DNS failure during startup.
+* HTTP `502` and `503` from refresh.
+* Internet reconnect (`online` event) resumes refresh and succeeds.
+* Expired refresh token still logs out.
+* Revoked refresh token still logs out.
+* Multiple simultaneous refresh attempts share one request.
+* Background tab becomes visible again after connectivity returns.
+* Current route and unsaved form data stay intact across a temporary refresh failure and a successful retry.
+* Exponential backoff prevents rapid retries.
+
+### 3.5 Cross-Site Deployment Note (Vercel ↔ Render)
 * Because `*.vercel.app` and `*.onrender.com` are cross-site, Render production requires `APP_ENV=production` (so `Secure=True; SameSite=None` cookies are sent) and `CORS_ORIGINS` containing the exact Vercel origin(s).
 * For browsers that strictly block third-party cookies (Safari / Brave Shields), we can optionally add a `/api/v1/*` proxy rewrite in `frontend/vercel.json` later if needed—documented as a deployment note.
 
@@ -160,4 +200,6 @@ Alembic migration:
 * Proactive timer refreshes access token before 5-minute expiry.
 * Concurrent `401` responses trigger only **one** `authApi.refresh()` call and retry both requests.
 * Logout clears in-memory token, cancels timer, and redirects to `/login`.
+* Network, DNS, timeout, `502`, and `503` refresh failures keep the user and token, show the recoverable connection state, and retry with backoff.
+* `online` and tab visibility changes recheck refresh; confirmed `401`/`403` still clears the session and redirects to `/login`.
 * Full `npm test` (all Phase 1–5 + new auth tests) and `tsc -b && vite build` pass cleanly.
