@@ -1,12 +1,16 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../app/AuthContext";
 import { ApiError } from "../../services/apiClient";
 import { ZunoLogo } from "../../components/branding/ZunoLogo";
+import {
+  GoogleSignInButton,
+  getGoogleClientId,
+} from "../../components/auth/GoogleSignInButton";
 import { authApi } from "../../services/authApi";
 
 export function LoginPage() {
-  const { login } = useAuth();
+  const { login, loginWithGoogle } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const from =
@@ -19,9 +23,12 @@ export function LoginPage() {
   const [resendMessage, setResendMessage] = useState<string | null>(null);
   const [resending, setResending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const googleSubmittingRef = useRef(false);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (googleSubmittingRef.current) return;
     setError(null);
     setResendMessage(null);
     setVerificationRequired(false);
@@ -50,6 +57,33 @@ export function LoginPage() {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleGoogleCredential = async (credential: string) => {
+    if (googleSubmittingRef.current || submitting) return;
+    googleSubmittingRef.current = true;
+    setGoogleSubmitting(true);
+    setError(null);
+    setResendMessage(null);
+    setVerificationRequired(false);
+    try {
+      await loginWithGoogle(credential);
+      navigate(from, { replace: true });
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Unable to sign in with Google right now."
+      );
+    } finally {
+      googleSubmittingRef.current = false;
+      setGoogleSubmitting(false);
+    }
+  };
+
+  const handleGoogleCancel = () => {
+    if (googleSubmittingRef.current) return;
+    setError("Google sign-in was cancelled. You can try again.");
   };
 
   const handleResendVerification = async () => {
@@ -162,11 +196,28 @@ export function LoginPage() {
             type="submit"
             className="btn btn-primary"
             style={{ width: "100%" }}
-            disabled={submitting}
+            disabled={submitting || googleSubmitting}
           >
             {submitting ? "Signing In..." : "Log In"}
           </button>
         </form>
+
+        {getGoogleClientId() && (
+          <>
+            <div className="auth-divider" role="separator">
+              <span>or</span>
+            </div>
+            <GoogleSignInButton
+              onCredential={(credential) =>
+                void handleGoogleCredential(credential)
+              }
+              onCancel={handleGoogleCancel}
+              loading={googleSubmitting}
+              disabled={submitting || googleSubmitting}
+              text="signin_with"
+            />
+          </>
+        )}
 
         <div className="auth-footer-links">
           <span>

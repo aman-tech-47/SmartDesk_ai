@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.deps import get_current_user
+from app.core.rate_limit import email_rate_limiter
 from app.core.security import (
     clear_refresh_cookie,
     set_refresh_cookie,
@@ -15,6 +16,7 @@ from app.schemas.auth import (
     AuthResponse,
     ChangePasswordRequest,
     ForgotPasswordRequest,
+    GoogleAuthRequest,
     LoginRequest,
     MessageResponse,
     RegisterRequest,
@@ -26,7 +28,9 @@ from app.schemas.auth import (
 )
 from app.services.auth_service import (
     authenticate_user,
+    authenticate_with_google,
     change_user_password,
+    link_google_identity,
     logout_device_session,
     refresh_user_session,
     register_user,
@@ -48,6 +52,23 @@ def _client_ip(request: Request) -> str:
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
+
+
+def _enforce_google_rate_limit(request: Request) -> None:
+    """Limit public Google credential submissions per client IP."""
+    settings = get_settings()
+    if not settings.RATE_LIMIT_ENABLED:
+        return
+    allowed = email_rate_limiter.allow(
+        f"google-auth:ip:{_client_ip(request)}",
+        limit=settings.GOOGLE_AUTH_RATE_LIMIT_MAX_REQUESTS,
+        window_seconds=settings.GOOGLE_AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many Google sign-in attempts. Please wait a few minutes and try again.",
+        )
 
 
 @router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
@@ -99,6 +120,37 @@ def login(
     return AuthResponse(
         user=UserResponse.model_validate(user), access_token=access_token
     )
+
+
+@router.post("/google", response_model=AuthResponse)
+def google_login(
+    payload: GoogleAuthRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    """Verify a Google ID token, identify or create the user, and start a Zuno session."""
+    _enforce_google_rate_limit(request)
+    user, access_token, raw_refresh, refresh_exp = authenticate_with_google(
+        db, payload.credential
+    )
+    set_refresh_cookie(response, raw_refresh, refresh_exp)
+    return AuthResponse(
+        user=UserResponse.model_validate(user), access_token=access_token
+    )
+
+
+@router.post("/google/link", response_model=MessageResponse)
+def google_link(
+    payload: GoogleAuthRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Link a verified Google identity to the signed-in Zuno account."""
+    _enforce_google_rate_limit(request)
+    link_google_identity(db, current_user, payload.credential)
+    return MessageResponse(message="Google sign-in linked to your account.")
 
 
 @router.post("/refresh", response_model=AuthResponse)

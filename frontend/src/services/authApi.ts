@@ -47,6 +47,20 @@ export const authApi = {
     });
   },
 
+  googleLogin(credential: string): Promise<AuthResponse> {
+    return apiRequest<AuthResponse>("/auth/google", {
+      method: "POST",
+      body: { credential },
+    });
+  },
+
+  linkGoogle(credential: string): Promise<MessageResponse> {
+    return apiRequest<MessageResponse>("/auth/google/link", {
+      method: "POST",
+      body: { credential },
+    });
+  },
+
   logout(): Promise<void> {
     return apiRequest<void>("/auth/logout", {
       method: "POST",
