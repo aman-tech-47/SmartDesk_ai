@@ -1,4 +1,5 @@
 import { tokenStorage } from "./tokenStorage";
+import type { User } from "../types/api";
 
 export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || "/api/v1"
@@ -14,12 +15,20 @@ export class ApiError extends Error {
   }
 }
 
+export type RefreshResult =
+  | { status: "SUCCESS"; accessToken: string; user: User | null }
+  | { status: "INVALID_SESSION" }
+  | { status: "TEMPORARY_FAILURE" };
+
 type UnauthorizedListener = () => void;
-type RefreshHandler = () => Promise<string | null>;
+type RefreshHandler = () => Promise<RefreshResult>;
 
 let unauthorizedListener: UnauthorizedListener | null = null;
 let refreshHandler: RefreshHandler | null = null;
-let refreshInFlight: Promise<string | null> | null = null;
+let refreshInFlight: Promise<RefreshResult> | null = null;
+
+export const CONNECTION_PROBLEM_MESSAGE =
+  "Connection problem. Please check your internet connection and try again.";
 
 export function setUnauthorizedListener(
   listener: UnauthorizedListener | null
@@ -31,33 +40,71 @@ export function setRefreshHandler(handler: RefreshHandler | null): void {
   refreshHandler = handler;
 }
 
-export function runSingleFlightRefresh(): Promise<string | null> {
+export function classifyRefreshError(error: unknown): RefreshResult {
+  if (
+    error instanceof ApiError &&
+    (error.status === 401 || error.status === 403)
+  ) {
+    return { status: "INVALID_SESSION" };
+  }
+  // Network errors, DNS errors, timeouts, 5xx, and other missing or
+  // non-auth responses are temporary failures.
+  return { status: "TEMPORARY_FAILURE" };
+}
+
+async function defaultRefresh(): Promise<RefreshResult> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "X-Requested-With": "XMLHttpRequest",
+      },
+    });
+  } catch {
+    // No HTTP response: network, DNS, timeout, or offline failure.
+    return { status: "TEMPORARY_FAILURE" };
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    return { status: "INVALID_SESSION" };
+  }
+
+  if (!response.ok) {
+    // 5xx, gateway, and rate-limit responses are not auth rejections.
+    return { status: "TEMPORARY_FAILURE" };
+  }
+
+  try {
+    const data = (await response.json()) as {
+      access_token?: unknown;
+      user?: User;
+    };
+    if (typeof data.access_token !== "string" || !data.access_token) {
+      return { status: "TEMPORARY_FAILURE" };
+    }
+    tokenStorage.set(data.access_token);
+    return {
+      status: "SUCCESS",
+      accessToken: data.access_token,
+      user: data.user ?? null,
+    };
+  } catch {
+    return { status: "TEMPORARY_FAILURE" };
+  }
+}
+
+export function runSingleFlightRefresh(): Promise<RefreshResult> {
   if (refreshInFlight) {
     return refreshInFlight;
   }
 
-  const executor: RefreshHandler =
-    refreshHandler ??
-    (async () => {
-      const response = await fetch(`${API_BASE_URL}/auth/refresh`, {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "X-Requested-With": "XMLHttpRequest",
-        },
-      });
-      if (!response.ok) {
-        return null;
-      }
-      const data = (await response.json()) as { access_token?: string };
-      if (!data.access_token) {
-        return null;
-      }
-      tokenStorage.set(data.access_token);
-      return data.access_token;
-    });
-
-  refreshInFlight = executor().finally(() => {
+  const executor: RefreshHandler = refreshHandler ?? defaultRefresh;
+  const run = executor().catch(
+    (): RefreshResult => ({ status: "TEMPORARY_FAILURE" })
+  );
+  refreshInFlight = run.finally(() => {
     refreshInFlight = null;
   });
   return refreshInFlight;
@@ -98,12 +145,18 @@ export async function apiRequestRaw(
   });
 
   if (response.status === 401 && !_retried && shouldAttemptRefresh(path)) {
-    const newToken = await runSingleFlightRefresh();
-    if (newToken) {
+    const result = await runSingleFlightRefresh();
+    if (result.status === "SUCCESS") {
       return apiRequestRaw(path, { ...options, _retried: true });
     }
-    tokenStorage.clear();
-    unauthorizedListener?.();
+    if (result.status === "INVALID_SESSION") {
+      tokenStorage.clear();
+      unauthorizedListener?.();
+    } else {
+      // Temporary refresh failure: keep the existing session and do not
+      // treat the original 401 as a confirmed authentication rejection.
+      throw new ApiError(0, CONNECTION_PROBLEM_MESSAGE);
+    }
   }
 
   return response;
